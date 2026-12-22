@@ -1,0 +1,183 @@
+{% extends "base.html" %}
+{% block title %}Configuración · Paper Today{% endblock %}
+
+{% block content %}
+<section class="page-header">
+  <div>
+    <h1>Configuración</h1>
+    <p class="page-subtitle">
+      Administrá autores seguidos, revistas y reglas de palabras clave. Cada cambio recalcula el ranking automáticamente.
+    </p>
+  </div>
+  <div class="header-tools">
+    <span class="badge {% if has_openalex_key %}badge-journal{% else %}badge-preprint{% endif %}">
+      {% if has_openalex_key %}API key OpenAlex activa{% else %}Sin API key OpenAlex{% endif %}
+    </span>
+    <button type="button" id="btn-rescore" class="btn btn-secondary">Recalcular puntajes</button>
+  </div>
+</section>
+
+{% if msg %}
+  <div class="alert alert-ok">{{ msg }}</div>
+{% endif %}
+{% if err %}
+  <div class="alert alert-err">{{ err }}</div>
+{% endif %}
+
+<div class="config-grid">
+  <!-- 1. Autores seguidos -->
+  <section class="config-card">
+    <div class="config-card-header">
+      <h2>Autores seguidos ({{ authors|length }})</h2>
+      <p class="muted small">Máxima prioridad (+100 pts). Podés filtrar por rol (ej. solo último autor / PI).</p>
+    </div>
+
+    <form class="search-box" data-search-url="/api/search/authors" data-target="author-search-results">
+      <input type="search" name="q" class="input" placeholder="Buscar investigador en OpenAlex (ej: Bernhard Blümich)…">
+      <button type="submit" class="btn btn-secondary">Buscar</button>
+    </form>
+    <div id="author-search-results" class="search-results"></div>
+
+    <ul class="item-list">
+      {% for author in authors %}
+        <li class="item-row {% if not author.enabled %}item-disabled{% endif %}">
+          <div class="item-info">
+            <strong>{{ author.display_name }}</strong>
+            <div class="small muted">
+              {% if author.institution %}{{ author.institution }}{% endif %}
+              {% if author.country_code %} ({{ author.country_code }}){% endif %}
+              {% if author.openalex_id %} · <code>{{ author.openalex_id }}</code>{% endif %}
+            </div>
+          </div>
+          <div class="item-controls">
+            <form method="post" action="/config/authors/{{ author.id }}/role" class="inline-form">
+              <select name="role_filter" class="select select-sm" onchange="this.form.submit()" aria-label="Rol del autor">
+                <option value="any" {% if author.role_filter == 'any' %}selected{% endif %}>Cualquier pos.</option>
+                <option value="last" {% if author.role_filter == 'last' %}selected{% endif %}>Último (PI)</option>
+                <option value="first" {% if author.role_filter == 'first' %}selected{% endif %}>1er autor</option>
+              </select>
+            </form>
+            <form method="post" action="/config/authors/{{ author.id }}/toggle" class="inline-form">
+              <button type="submit" class="btn btn-ghost btn-sm">{% if author.enabled %}Pausar{% else %}Activar{% endif %}</button>
+            </form>
+            <form method="post" action="/config/authors/{{ author.id }}/delete" class="inline-form">
+              <button type="submit" class="btn btn-danger-ghost btn-sm">Quitar</button>
+            </form>
+          </div>
+        </li>
+      {% else %}
+        <li class="muted small">Sin autores seguidos.</li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <!-- 2. Revistas seguidas -->
+  <section class="config-card">
+    <div class="config-card-header">
+      <h2>Revistas seguidas ({{ journals|length }})</h2>
+      <p class="muted small">
+        <strong>RMN</strong> (+25 pts siempre) vs. <strong>General</strong> (+10 pts solo si también coincide autor o keyword).
+      </p>
+    </div>
+
+    <form class="search-box" data-search-url="/api/search/journals" data-target="journal-search-results">
+      <input type="search" name="q" class="input" placeholder="Buscar revista en OpenAlex (ej: Magnetic Resonance in Chemistry)…">
+      <button type="submit" class="btn btn-secondary">Buscar</button>
+    </form>
+    <div id="journal-search-results" class="search-results"></div>
+
+    <ul class="item-list">
+      {% for journal in journals %}
+        <li class="item-row {% if not journal.enabled %}item-disabled{% endif %}">
+          <div class="item-info">
+            <strong>{{ journal.name }}</strong>
+            <span class="badge {% if journal.kind == 'rmn' %}badge-journal{% else %}badge-source{% endif %}">
+              {{ 'RMN' if journal.kind == 'rmn' else 'General' }}
+            </span>
+            <div class="small muted">
+              {% if journal.issn %}ISSN: <code>{{ journal.issn }}</code>{% else %}Sin ISSN{% endif %}
+            </div>
+          </div>
+          <div class="item-controls">
+            <form method="post" action="/config/journals/{{ journal.id }}/toggle" class="inline-form">
+              <button type="submit" class="btn btn-ghost btn-sm">{% if journal.enabled %}Pausar{% else %}Activar{% endif %}</button>
+            </form>
+            <form method="post" action="/config/journals/{{ journal.id }}/delete" class="inline-form">
+              <button type="submit" class="btn btn-danger-ghost btn-sm">Quitar</button>
+            </form>
+          </div>
+        </li>
+      {% else %}
+        <li class="muted small">Sin revistas configuradas.</li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <!-- 3. Reglas de palabras clave -->
+  <section class="config-card config-card-wide">
+    <div class="config-card-header">
+      <h2>Reglas de palabras clave ({{ rules|length }})</h2>
+      <p class="muted small">
+        Combiná sinónimos en español/inglés separados por coma. <code>Requiere alguno</code> evita falsos positivos fuera de RMN.
+      </p>
+    </div>
+
+    <ul class="item-list">
+      {% for rule in rules %}
+        <li class="item-row {% if not rule.enabled %}item-disabled{% endif %}">
+          <div class="item-info">
+            <strong>{{ rule.name }}</strong>
+            <span class="badge badge-keyword">+{{ "%.0f"|format(rule.weight) }} pts</span>
+            <div class="small muted">
+              <strong>Términos:</strong> {{ rule.terms|join(", ") }}
+              {% if rule.require_any %}
+                <br><strong>Requiere alguno:</strong> {{ rule.require_any|join(", ") }}
+              {% endif %}
+              {% if rule.exclude %}
+                <br><strong>Excluir:</strong> {{ rule.exclude|join(", ") }}
+              {% endif %}
+            </div>
+          </div>
+          <div class="item-controls">
+            <form method="post" action="/config/rules/{{ rule.id }}/toggle" class="inline-form">
+              <button type="submit" class="btn btn-ghost btn-sm">{% if rule.enabled %}Pausar{% else %}Activar{% endif %}</button>
+            </form>
+            <form method="post" action="/config/rules/{{ rule.id }}/delete" class="inline-form">
+              <button type="submit" class="btn btn-danger-ghost btn-sm">Quitar</button>
+            </form>
+          </div>
+        </li>
+      {% else %}
+        <li class="muted small">Sin reglas temáticas.</li>
+      {% endfor %}
+    </ul>
+
+    <form method="post" action="/config/rules" class="rule-form">
+      <h3>Agregar o actualizar regla</h3>
+      <div class="form-grid">
+        <label class="field">
+          <span>Nombre de la regla</span>
+          <input type="text" name="name" required class="input" placeholder="Ej: Relajometría T1-T2">
+        </label>
+        <label class="field">
+          <span>Peso (puntos en título)</span>
+          <input type="number" name="weight" value="30" min="1" max="100" step="1" class="input">
+        </label>
+        <label class="field field-wide">
+          <span>Términos / sinónimos (separados por coma)</span>
+          <input type="text" name="terms" required class="input" placeholder="t1-t2 correlation, 2d nmr relaxometry, correlacion t1-t2">
+        </label>
+        <label class="field">
+          <span>Requiere alguno de (opcional, coma)</span>
+          <input type="text" name="require_any" class="input" placeholder="nmr, rmn, relaxometry">
+        </label>
+        <label class="field">
+          <span>Excluir si aparece (opcional, coma)</span>
+          <input type="text" name="exclude" class="input" placeholder="clinical mri, tumor">
+        </label>
+      </div>
+      <button type="submit" class="btn btn-primary">Guardar regla</button>
+    </form>
+  </section>
+</div>
+{% endblock %}

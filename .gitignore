@@ -1,0 +1,22 @@
+# Entornos y cachés de Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Secretos y configuración local (NUNCA subir .env a GitHub)
+.env
+.env.*
+!.env.example
+
+# Base de datos local de cada usuario
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3

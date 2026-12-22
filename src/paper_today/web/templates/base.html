@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Paper Today · RMN{% endblock %}</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="/" class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>Paper Today <span class="brand-sub">· RMN</span></span>
+      </a>
+
+      <nav class="nav-tabs" aria-label="Navegación principal">
+        <a href="/" class="nav-tab {% if active_tab == 'inbox' %}active{% endif %}">
+          Muro <span class="tab-count" id="count-inbox">{{ stats.inbox }}</span>
+        </a>
+        <a href="/saved" class="nav-tab {% if active_tab == 'saved' %}active{% endif %}">
+          Guardados <span class="tab-count" id="count-saved">{{ stats.saved }}</span>
+        </a>
+        <a href="/dismissed" class="nav-tab {% if active_tab == 'dismissed' %}active{% endif %}">
+          Descartados <span class="tab-count" id="count-dismissed">{{ stats.dismissed }}</span>
+        </a>
+        <a href="/config" class="nav-tab {% if active_tab == 'config' %}active{% endif %}">
+          Configuración
+        </a>
+      </nav>
+
+      <div class="topbar-actions">
+        <button type="button" id="btn-sync" class="btn btn-primary" data-days="180">
+          <span class="sync-icon" aria-hidden="true">↻</span>
+          <span class="sync-label">Actualizar</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>
+        Base local SQLite: <strong>{{ stats.total }}</strong> papers
+        · <strong>{{ stats.abstract_pct }}%</strong> con abstract
+        · <strong>{{ stats.multi_source }}</strong> fusionados multi-fuente
+      </span>
+      <span>
+        {% if last_sync %}
+          Último sync: {{ last_sync.finished_at[:19].replace('T', ' ') }} UTC
+          (+{{ last_sync.inserted_count }} nuevos, {{ last_sync.merged_count }} fusionados)
+        {% else %}
+          Sin sincronizaciones registradas todavía
+        {% endif %}
+      </span>
+    </div>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

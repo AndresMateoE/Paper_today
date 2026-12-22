@@ -1,0 +1,53 @@
+{% if error %}
+  <div class="alert alert-err small">{{ error }}</div>
+{% elif results %}
+  <div class="search-list">
+    {% if kind == 'authors' %}
+      {% for author in results %}
+        <div class="search-item">
+          <div class="search-info">
+            <strong>{{ author.display_name }}</strong>
+            <div class="small muted">
+              {% if author.institution %}{{ author.institution }}{% endif %}
+              {% if author.country_code %} ({{ author.country_code }}){% endif %}
+              · {{ author.works_count }} papers · {{ author.cited_by_count }} citas
+            </div>
+          </div>
+          <form method="post" action="/config/authors" class="inline-form">
+            <input type="hidden" name="display_name" value="{{ author.display_name }}">
+            <input type="hidden" name="openalex_id" value="{{ author.openalex_id }}">
+            <input type="hidden" name="orcid" value="{{ author.orcid or '' }}">
+            <input type="hidden" name="institution" value="{{ author.institution or '' }}">
+            <input type="hidden" name="country_code" value="{{ author.country_code or '' }}">
+            <input type="hidden" name="role_filter" value="any">
+            <button type="submit" class="btn btn-save btn-sm">+ Seguir</button>
+          </form>
+        </div>
+      {% endfor %}
+    {% else %}
+      {% for journal in results %}
+        <div class="search-item">
+          <div class="search-info">
+            <strong>{{ journal.name }}</strong>
+            <div class="small muted">
+              {% if journal.issn %}ISSN {{ journal.issn }}{% else %}Sin ISSN{% endif %}
+              {% if journal.publisher %} · {{ journal.publisher }}{% endif %}
+            </div>
+          </div>
+          <form method="post" action="/config/journals" class="inline-form">
+            <input type="hidden" name="name" value="{{ journal.name }}">
+            <input type="hidden" name="issn" value="{{ journal.issn or '' }}">
+            <input type="hidden" name="openalex_id" value="{{ journal.openalex_id or '' }}">
+            <select name="kind" class="select select-sm">
+              <option value="rmn">RMN</option>
+              <option value="general">General</option>
+            </select>
+            <button type="submit" class="btn btn-save btn-sm">+ Seguir</button>
+          </form>
+        </div>
+      {% endfor %}
+    {% endif %}
+  </div>
+{% elif query %}
+  <p class="small muted search-empty">Sin resultados en OpenAlex para “{{ query }}”.</p>
+{% endif %}

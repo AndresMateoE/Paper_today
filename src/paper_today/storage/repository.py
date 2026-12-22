@@ -1,0 +1,914 @@
+"""Repositorio SQLite local para papers, autores, revistas, reglas e historial de sync."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from types import TracebackType
+from typing import Any
+
+from paper_today.config import (
+    DEFAULT_SEED_AUTHORS,
+    DEFAULT_SEED_KEYWORD_RULES,
+    DEFAULT_TEST_JOURNALS,
+)
+from paper_today.engine.dedup import (
+    is_probable_duplicate,
+    merge_papers,
+    normalize_arxiv_id,
+    normalize_doi,
+    normalize_title,
+)
+from paper_today.models import (
+    AuthorRef,
+    EvaluationResult,
+    FollowedAuthor,
+    FollowedJournal,
+    KeywordRule,
+    Paper,
+    StoredPaper,
+    SyncReport,
+)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _parse_iso_date(value: str | None) -> date | None:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value[:10])
+    except ValueError:
+        return None
+
+
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS papers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doi TEXT UNIQUE,
+    arxiv_id TEXT UNIQUE,
+    title TEXT NOT NULL,
+    normalized_title TEXT NOT NULL,
+    published_date TEXT,
+    journal TEXT,
+    abstract TEXT,
+    url TEXT NOT NULL,
+    oa_url TEXT,
+    is_preprint INTEGER NOT NULL DEFAULT 0,
+    cited_by_count INTEGER,
+    status TEXT NOT NULL DEFAULT 'inbox',
+    relevance_score REAL NOT NULL DEFAULT 0.0,
+    match_reasons_json TEXT NOT NULL DEFAULT '[]',
+    user_tags_json TEXT NOT NULL DEFAULT '[]',
+    user_notes TEXT NOT NULL DEFAULT '',
+    first_seen_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_papers_norm_title ON papers(normalized_title);
+CREATE INDEX IF NOT EXISTS idx_papers_status ON papers(status);
+CREATE INDEX IF NOT EXISTS idx_papers_score ON papers(relevance_score DESC);
+CREATE INDEX IF NOT EXISTS idx_papers_pub_date ON papers(published_date DESC);
+
+CREATE TABLE IF NOT EXISTS paper_authors (
+    paper_id INTEGER NOT NULL,
+    position_idx INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    openalex_id TEXT,
+    orcid TEXT,
+    position TEXT,
+    institution TEXT,
+    country_code TEXT,
+    PRIMARY KEY (paper_id, position_idx),
+    FOREIGN KEY (paper_id) REFERENCES papers(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS paper_topics (
+    paper_id INTEGER NOT NULL,
+    topic TEXT NOT NULL,
+    PRIMARY KEY (paper_id, topic),
+    FOREIGN KEY (paper_id) REFERENCES papers(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS paper_sources (
+    paper_id INTEGER NOT NULL,
+    source_name TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    source_url TEXT,
+    fetched_at TEXT NOT NULL,
+    UNIQUE (source_name, source_id),
+    FOREIGN KEY (paper_id) REFERENCES papers(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS followed_authors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    display_name TEXT NOT NULL,
+    openalex_id TEXT UNIQUE,
+    orcid TEXT UNIQUE,
+    institution TEXT,
+    country_code TEXT,
+    role_filter TEXT NOT NULL DEFAULT 'any',
+    enabled INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS followed_journals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    issn TEXT,
+    openalex_id TEXT,
+    kind TEXT NOT NULL DEFAULT 'rmn',
+    rss_url TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS keyword_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    terms_json TEXT NOT NULL,
+    require_any_json TEXT NOT NULL DEFAULT '[]',
+    exclude_json TEXT NOT NULL DEFAULT '[]',
+    weight REAL NOT NULL DEFAULT 25.0,
+    enabled INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS sync_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    fetched_by_source_json TEXT NOT NULL,
+    inserted_count INTEGER NOT NULL,
+    merged_count INTEGER NOT NULL,
+    skipped_count INTEGER NOT NULL,
+    errors_json TEXT NOT NULL
+);
+"""
+
+
+class PaperRepository:
+    """Gestiona la base de datos SQLite local de `Paper Today`."""
+
+    def __init__(self, db_path: str | Path = "data/papers.db") -> None:
+        self.db_path = Path(db_path)
+        if str(self.db_path) != ":memory:":
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA foreign_keys = ON")
+        if str(self.db_path) != ":memory:":
+            self._conn.execute("PRAGMA journal_mode = WAL")
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> PaperRepository:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def init_db(self) -> None:
+        """Crea tablas e índices de manera idempotente."""
+        with self._conn:
+            self._conn.executescript(_SCHEMA_SQL)
+
+    def seed_defaults_if_empty(self) -> None:
+        """Carga autores, revistas y reglas de RMN por defecto si esas tablas están vacías."""
+        authors_count = self._conn.execute("SELECT COUNT(*) FROM followed_authors").fetchone()[0]
+        if authors_count == 0:
+            for item in DEFAULT_SEED_AUTHORS:
+                self.add_followed_author(
+                    FollowedAuthor(
+                        id=None,
+                        display_name=item["display_name"],
+                        openalex_id=item.get("openalex_id"),
+                        orcid=item.get("orcid"),
+                        institution=item.get("institution"),
+                        country_code=item.get("country_code"),
+                        role_filter=item.get("role_filter", "any"),
+                    )
+                )
+
+        journals_count = self._conn.execute("SELECT COUNT(*) FROM followed_journals").fetchone()[0]
+        if journals_count == 0:
+            for item in DEFAULT_TEST_JOURNALS:
+                self.add_followed_journal(
+                    FollowedJournal(
+                        id=None,
+                        name=item["name"],
+                        issn=item.get("issn"),
+                        kind=item.get("kind", "rmn"),
+                    )
+                )
+
+        rules_count = self._conn.execute("SELECT COUNT(*) FROM keyword_rules").fetchone()[0]
+        if rules_count == 0:
+            for item in DEFAULT_SEED_KEYWORD_RULES:
+                self.add_keyword_rule(
+                    KeywordRule(
+                        id=None,
+                        name=item["name"],
+                        terms=list(item["terms"]),
+                        require_any=list(item.get("require_any", [])),
+                        exclude=list(item.get("exclude", [])),
+                        weight=float(item.get("weight", 25.0)),
+                    )
+                )
+
+    # ------------------------------------------------------------------
+    # CRUD básico de configuración (autores, revistas, keywords)
+    # ------------------------------------------------------------------
+
+    def add_followed_author(self, author: FollowedAuthor) -> int:
+        if author.role_filter not in ("any", "last", "first"):
+            raise ValueError(f"role_filter inválido: {author.role_filter}")
+        # Evitar duplicados si ya existe por openalex_id o orcid
+        if author.openalex_id:
+            row = self._conn.execute(
+                "SELECT id FROM followed_authors WHERE openalex_id = ?",
+                (author.openalex_id,),
+            ).fetchone()
+            if row:
+                with self._conn:
+                    self._conn.execute(
+                        "UPDATE followed_authors SET enabled = 1, role_filter = ? WHERE id = ?",
+                        (author.role_filter, int(row["id"])),
+                    )
+                return int(row["id"])
+        if author.orcid:
+            row = self._conn.execute(
+                "SELECT id FROM followed_authors WHERE orcid = ?",
+                (author.orcid,),
+            ).fetchone()
+            if row:
+                with self._conn:
+                    self._conn.execute(
+                        "UPDATE followed_authors SET enabled = 1, role_filter = ? WHERE id = ?",
+                        (author.role_filter, int(row["id"])),
+                    )
+                return int(row["id"])
+        with self._conn:
+            cursor = self._conn.execute(
+                """
+                INSERT INTO followed_authors
+                    (display_name, openalex_id, orcid, institution, country_code, role_filter, enabled)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    author.display_name.strip(),
+                    author.openalex_id or None,
+                    author.orcid or None,
+                    author.institution,
+                    author.country_code,
+                    author.role_filter,
+                    1 if author.enabled else 0,
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def toggle_followed_author(self, author_id: int) -> None:
+        with self._conn:
+            self._conn.execute(
+                "UPDATE followed_authors SET enabled = CASE WHEN enabled = 1 THEN 0 ELSE 1 END WHERE id = ?",
+                (author_id,),
+            )
+
+    def update_followed_author_role(self, author_id: int, role_filter: str) -> None:
+        if role_filter not in ("any", "last", "first"):
+            raise ValueError(f"role_filter inválido: {role_filter}")
+        with self._conn:
+            self._conn.execute(
+                "UPDATE followed_authors SET role_filter = ? WHERE id = ?",
+                (role_filter, author_id),
+            )
+
+    def delete_followed_author(self, author_id: int) -> None:
+        with self._conn:
+            self._conn.execute("DELETE FROM followed_authors WHERE id = ?", (author_id,))
+
+    def list_followed_authors(self, enabled_only: bool = False) -> list[FollowedAuthor]:
+        sql = "SELECT * FROM followed_authors"
+        if enabled_only:
+            sql += " WHERE enabled = 1"
+        sql += " ORDER BY display_name ASC"
+        rows = self._conn.execute(sql).fetchall()
+        return [
+            FollowedAuthor(
+                id=int(row["id"]),
+                display_name=row["display_name"],
+                openalex_id=row["openalex_id"],
+                orcid=row["orcid"],
+                institution=row["institution"],
+                country_code=row["country_code"],
+                role_filter=row["role_filter"],
+                enabled=bool(row["enabled"]),
+            )
+            for row in rows
+        ]
+
+    def add_followed_journal(self, journal: FollowedJournal) -> int:
+        clean_name = journal.name.strip()
+        if not clean_name:
+            raise ValueError("El nombre de la revista no puede estar vacío.")
+        kind = journal.kind if journal.kind in ("rmn", "general") else "rmn"
+        existing = self._conn.execute(
+            "SELECT id FROM followed_journals WHERE LOWER(name) = LOWER(?)",
+            (clean_name,),
+        ).fetchone()
+        if existing:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    UPDATE followed_journals
+                    SET issn = COALESCE(?, issn), openalex_id = COALESCE(?, openalex_id),
+                        kind = ?, enabled = 1
+                    WHERE id = ?
+                    """,
+                    (journal.issn or None, journal.openalex_id or None, kind, int(existing["id"])),
+                )
+            return int(existing["id"])
+        with self._conn:
+            cursor = self._conn.execute(
+                """
+                INSERT INTO followed_journals (name, issn, openalex_id, kind, rss_url, enabled)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_name,
+                    journal.issn or None,
+                    journal.openalex_id or None,
+                    kind,
+                    journal.rss_url or None,
+                    1 if journal.enabled else 0,
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def toggle_followed_journal(self, journal_id: int) -> None:
+        with self._conn:
+            self._conn.execute(
+                "UPDATE followed_journals SET enabled = CASE WHEN enabled = 1 THEN 0 ELSE 1 END WHERE id = ?",
+                (journal_id,),
+            )
+
+    def delete_followed_journal(self, journal_id: int) -> None:
+        with self._conn:
+            self._conn.execute("DELETE FROM followed_journals WHERE id = ?", (journal_id,))
+
+    def list_followed_journals(self, enabled_only: bool = False) -> list[FollowedJournal]:
+        sql = "SELECT * FROM followed_journals"
+        if enabled_only:
+            sql += " WHERE enabled = 1"
+        sql += " ORDER BY kind DESC, name ASC"
+        rows = self._conn.execute(sql).fetchall()
+        return [
+            FollowedJournal(
+                id=int(row["id"]),
+                name=row["name"],
+                issn=row["issn"],
+                openalex_id=row["openalex_id"],
+                kind=row["kind"],
+                rss_url=row["rss_url"],
+                enabled=bool(row["enabled"]),
+            )
+            for row in rows
+        ]
+
+    def add_keyword_rule(self, rule: KeywordRule) -> int:
+        clean_name = rule.name.strip()
+        if not clean_name:
+            raise ValueError("El nombre de la regla no puede estar vacío.")
+        terms = [t.strip() for t in rule.terms if t.strip()]
+        if not terms:
+            raise ValueError("La regla debe tener al menos un término.")
+        require_any = [t.strip() for t in rule.require_any if t.strip()]
+        exclude = [t.strip() for t in rule.exclude if t.strip()]
+        existing = self._conn.execute(
+            "SELECT id FROM keyword_rules WHERE LOWER(name) = LOWER(?)",
+            (clean_name,),
+        ).fetchone()
+        if existing:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    UPDATE keyword_rules
+                    SET terms_json = ?, require_any_json = ?, exclude_json = ?, weight = ?, enabled = 1
+                    WHERE id = ?
+                    """,
+                    (
+                        json.dumps(terms, ensure_ascii=False),
+                        json.dumps(require_any, ensure_ascii=False),
+                        json.dumps(exclude, ensure_ascii=False),
+                        float(rule.weight),
+                        int(existing["id"]),
+                    ),
+                )
+            return int(existing["id"])
+        with self._conn:
+            cursor = self._conn.execute(
+                """
+                INSERT INTO keyword_rules
+                    (name, terms_json, require_any_json, exclude_json, weight, enabled)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_name,
+                    json.dumps(terms, ensure_ascii=False),
+                    json.dumps(require_any, ensure_ascii=False),
+                    json.dumps(exclude, ensure_ascii=False),
+                    float(rule.weight),
+                    1 if rule.enabled else 0,
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def toggle_keyword_rule(self, rule_id: int) -> None:
+        with self._conn:
+            self._conn.execute(
+                "UPDATE keyword_rules SET enabled = CASE WHEN enabled = 1 THEN 0 ELSE 1 END WHERE id = ?",
+                (rule_id,),
+            )
+
+    def delete_keyword_rule(self, rule_id: int) -> None:
+        with self._conn:
+            self._conn.execute("DELETE FROM keyword_rules WHERE id = ?", (rule_id,))
+
+    def list_keyword_rules(self, enabled_only: bool = False) -> list[KeywordRule]:
+        sql = "SELECT * FROM keyword_rules"
+        if enabled_only:
+            sql += " WHERE enabled = 1"
+        sql += " ORDER BY name ASC"
+        rows = self._conn.execute(sql).fetchall()
+        return [
+            KeywordRule(
+                id=int(row["id"]),
+                name=row["name"],
+                terms=json.loads(row["terms_json"]),
+                require_any=json.loads(row["require_any_json"]),
+                exclude=json.loads(row["exclude_json"]),
+                weight=float(row["weight"]),
+                enabled=bool(row["enabled"]),
+            )
+            for row in rows
+        ]
+
+    # ------------------------------------------------------------------
+    # Reconstrucción de StoredPaper y búsqueda de duplicados
+    # ------------------------------------------------------------------
+
+    def _hydrate_paper(self, row: sqlite3.Row) -> StoredPaper:
+        paper_id = int(row["id"])
+        author_rows = self._conn.execute(
+            "SELECT * FROM paper_authors WHERE paper_id = ? ORDER BY position_idx ASC",
+            (paper_id,),
+        ).fetchall()
+        authors = [
+            AuthorRef(
+                name=a["name"],
+                openalex_id=a["openalex_id"],
+                orcid=a["orcid"],
+                position=a["position"],
+                institution=a["institution"],
+                country_code=a["country_code"],
+            )
+            for a in author_rows
+        ]
+        topic_rows = self._conn.execute(
+            "SELECT topic FROM paper_topics WHERE paper_id = ?",
+            (paper_id,),
+        ).fetchall()
+        topics = [t["topic"] for t in topic_rows]
+
+        source_rows = self._conn.execute(
+            "SELECT source_name, source_id FROM paper_sources WHERE paper_id = ? ORDER BY fetched_at ASC",
+            (paper_id,),
+        ).fetchall()
+        source_names: list[str] = []
+        primary_source_name = "unknown"
+        primary_source_id = str(paper_id)
+        if source_rows:
+            primary_source_name = source_rows[0]["source_name"]
+            primary_source_id = source_rows[0]["source_id"]
+            for s in source_rows:
+                if s["source_name"] not in source_names:
+                    source_names.append(s["source_name"])
+
+        paper = Paper(
+            title=row["title"],
+            source_name=primary_source_name,
+            source_id=primary_source_id,
+            url=row["url"],
+            published_date=_parse_iso_date(row["published_date"]),
+            authors=authors,
+            journal=row["journal"],
+            abstract=row["abstract"],
+            doi=row["doi"],
+            arxiv_id=row["arxiv_id"],
+            oa_url=row["oa_url"],
+            topics=topics,
+            cited_by_count=row["cited_by_count"],
+            is_preprint=bool(row["is_preprint"]),
+        )
+        return StoredPaper(
+            id=paper_id,
+            paper=paper,
+            sources=source_names,
+            status=row["status"],
+            relevance_score=float(row["relevance_score"]),
+            match_reasons=json.loads(row["match_reasons_json"]),
+            user_tags=json.loads(row["user_tags_json"]),
+            user_notes=row["user_notes"],
+            first_seen_at=row["first_seen_at"],
+            updated_at=row["updated_at"],
+        )
+
+    def get_paper(self, paper_id: int) -> StoredPaper | None:
+        row = self._conn.execute("SELECT * FROM papers WHERE id = ?", (paper_id,)).fetchone()
+        return self._hydrate_paper(row) if row else None
+
+    def find_duplicate(self, paper: Paper) -> StoredPaper | None:
+        """Busca un paper existente que corresponda al mismo trabajo científico."""
+        # 1. Coincidencia exacta por (source_name, source_id)
+        if paper.source_name and paper.source_id:
+            src_row = self._conn.execute(
+                "SELECT paper_id FROM paper_sources WHERE source_name = ? AND source_id = ?",
+                (paper.source_name, paper.source_id),
+            ).fetchone()
+            if src_row:
+                return self.get_paper(int(src_row["paper_id"]))
+
+        # 2. Coincidencia exacta por DOI normalizado
+        norm_doi = normalize_doi(paper.doi)
+        if norm_doi:
+            row = self._conn.execute("SELECT * FROM papers WHERE doi = ?", (norm_doi,)).fetchone()
+            if row:
+                return self._hydrate_paper(row)
+
+        # 3. Coincidencia exacta por arXiv ID normalizado
+        norm_arxiv = normalize_arxiv_id(paper.arxiv_id)
+        if norm_arxiv:
+            row = self._conn.execute("SELECT * FROM papers WHERE arxiv_id = ?", (norm_arxiv,)).fetchone()
+            if row:
+                return self._hydrate_paper(row)
+
+        # 4. Candidatos por título normalizado exacto
+        norm_title = normalize_title(paper.title)
+        if len(norm_title) >= 20:
+            rows = self._conn.execute(
+                "SELECT * FROM papers WHERE normalized_title = ?",
+                (norm_title,),
+            ).fetchall()
+            for row in rows:
+                candidate = self._hydrate_paper(row)
+                if is_probable_duplicate(candidate.paper, paper):
+                    return candidate
+
+            # 5. Fallback difuso sobre papers recientes (títulos con ligeras ediciones)
+            recent_rows = self._conn.execute(
+                "SELECT * FROM papers ORDER BY id DESC LIMIT 500"
+            ).fetchall()
+            for row in recent_rows:
+                if row["normalized_title"] == norm_title:
+                    continue
+                candidate = self._hydrate_paper(row)
+                if is_probable_duplicate(candidate.paper, paper):
+                    return candidate
+
+        return None
+
+    def _replace_authors_and_topics(self, paper_id: int, paper: Paper) -> None:
+        self._conn.execute("DELETE FROM paper_authors WHERE paper_id = ?", (paper_id,))
+        for idx, author in enumerate(paper.authors):
+            self._conn.execute(
+                """
+                INSERT INTO paper_authors
+                    (paper_id, position_idx, name, openalex_id, orcid, position, institution, country_code)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    paper_id,
+                    idx,
+                    author.name,
+                    author.openalex_id,
+                    author.orcid,
+                    author.position,
+                    author.institution,
+                    author.country_code,
+                ),
+            )
+        self._conn.execute("DELETE FROM paper_topics WHERE paper_id = ?", (paper_id,))
+        for topic in dict.fromkeys(t.strip() for t in paper.topics if t.strip()):
+            self._conn.execute(
+                "INSERT OR IGNORE INTO paper_topics (paper_id, topic) VALUES (?, ?)",
+                (paper_id, topic),
+            )
+
+    def upsert_paper(
+        self,
+        paper: Paper,
+        evaluation: EvaluationResult | None = None,
+    ) -> tuple[int, str]:
+        """Inserta un paper nuevo o fusiona metadata si ya existe un duplicado.
+
+        Preserva siempre el `status`, `user_tags` y `user_notes` del usuario.
+        Devuelve `(paper_id, action)` donde `action` es `"inserted"`, `"merged"` o `"existing"`.
+        """
+        now = _utc_now_iso()
+        existing = self.find_duplicate(paper)
+
+        if existing is None:
+            norm_doi = normalize_doi(paper.doi)
+            norm_arxiv = normalize_arxiv_id(paper.arxiv_id)
+            norm_title = normalize_title(paper.title)
+            score = evaluation.score if evaluation else 0.0
+            reasons = evaluation.match_reasons if evaluation else []
+
+            with self._conn:
+                cursor = self._conn.execute(
+                    """
+                    INSERT INTO papers (
+                        doi, arxiv_id, title, normalized_title, published_date,
+                        journal, abstract, url, oa_url, is_preprint, cited_by_count,
+                        status, relevance_score, match_reasons_json, user_tags_json,
+                        user_notes, first_seen_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'inbox', ?, ?, '[]', '', ?, ?)
+                    """,
+                    (
+                        norm_doi,
+                        norm_arxiv,
+                        paper.title.strip(),
+                        norm_title,
+                        paper.published_date.isoformat() if paper.published_date else None,
+                        paper.journal,
+                        paper.abstract,
+                        paper.url,
+                        paper.oa_url,
+                        1 if paper.is_preprint else 0,
+                        paper.cited_by_count,
+                        score,
+                        json.dumps(reasons, ensure_ascii=False),
+                        now,
+                        now,
+                    ),
+                )
+                paper_id = int(cursor.lastrowid)
+                self._replace_authors_and_topics(paper_id, paper)
+                self._conn.execute(
+                    """
+                    INSERT OR IGNORE INTO paper_sources
+                        (paper_id, source_name, source_id, source_url, fetched_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (paper_id, paper.source_name, paper.source_id, paper.url, now),
+                )
+            return paper_id, "inserted"
+
+        # Ya existe: comprobar si esta exacta (source_name, source_id) ya estaba registrada
+        already_has_source_id = (
+            self._conn.execute(
+                "SELECT 1 FROM paper_sources WHERE paper_id = ? AND source_name = ? AND source_id = ?",
+                (existing.id, paper.source_name, paper.source_id),
+            ).fetchone()
+            is not None
+        )
+        merged = merge_papers(existing.paper, paper)
+
+        # Verificar si hubo enriquecimiento real o una nueva fuente
+        metadata_changed = (
+            (merged.abstract or "") != (existing.paper.abstract or "")
+            or merged.doi != normalize_doi(existing.paper.doi)
+            or merged.arxiv_id != normalize_arxiv_id(existing.paper.arxiv_id)
+            or merged.journal != existing.paper.journal
+            or merged.oa_url != existing.paper.oa_url
+            or merged.is_preprint != existing.paper.is_preprint
+            or merged.cited_by_count != existing.paper.cited_by_count
+        )
+
+        with self._conn:
+            self._conn.execute(
+                """
+                UPDATE papers SET
+                    doi = ?,
+                    arxiv_id = ?,
+                    title = ?,
+                    normalized_title = ?,
+                    published_date = ?,
+                    journal = ?,
+                    abstract = ?,
+                    url = ?,
+                    oa_url = ?,
+                    is_preprint = ?,
+                    cited_by_count = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    normalize_doi(merged.doi),
+                    normalize_arxiv_id(merged.arxiv_id),
+                    merged.title,
+                    normalize_title(merged.title),
+                    merged.published_date.isoformat() if merged.published_date else None,
+                    merged.journal,
+                    merged.abstract,
+                    merged.url,
+                    merged.oa_url,
+                    1 if merged.is_preprint else 0,
+                    merged.cited_by_count,
+                    now,
+                    existing.id,
+                ),
+            )
+            if evaluation is not None:
+                self._conn.execute(
+                    "UPDATE papers SET relevance_score = ?, match_reasons_json = ? WHERE id = ?",
+                    (
+                        evaluation.score,
+                        json.dumps(evaluation.match_reasons, ensure_ascii=False),
+                        existing.id,
+                    ),
+                )
+            self._replace_authors_and_topics(existing.id, merged)
+            self._conn.execute(
+                """
+                INSERT OR IGNORE INTO paper_sources
+                    (paper_id, source_name, source_id, source_url, fetched_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (existing.id, paper.source_name, paper.source_id, paper.url, now),
+            )
+
+        action = "merged" if (not already_has_source_id or metadata_changed) else "existing"
+        return existing.id, action
+
+    def update_evaluation(self, paper_id: int, evaluation: EvaluationResult) -> None:
+        with self._conn:
+            self._conn.execute(
+                """
+                UPDATE papers
+                SET relevance_score = ?, match_reasons_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    evaluation.score,
+                    json.dumps(evaluation.match_reasons, ensure_ascii=False),
+                    _utc_now_iso(),
+                    paper_id,
+                ),
+            )
+
+    def update_paper_status(
+        self,
+        paper_id: int,
+        status: str,
+        tags: list[str] | None = None,
+        notes: str | None = None,
+    ) -> None:
+        if status not in ("inbox", "saved", "dismissed"):
+            raise ValueError(f"Estado inválido: {status}")
+        with self._conn:
+            self._conn.execute(
+                "UPDATE papers SET status = ?, updated_at = ? WHERE id = ?",
+                (status, _utc_now_iso(), paper_id),
+            )
+            if tags is not None:
+                self._conn.execute(
+                    "UPDATE papers SET user_tags_json = ? WHERE id = ?",
+                    (json.dumps(tags, ensure_ascii=False), paper_id),
+                )
+            if notes is not None:
+                self._conn.execute(
+                    "UPDATE papers SET user_notes = ? WHERE id = ?",
+                    (notes, paper_id),
+                )
+
+    def list_papers(
+        self,
+        status: str | None = "inbox",
+        min_score: float = 0.0,
+        limit: int = 100,
+        query: str | None = None,
+        days_back: int | None = None,
+        only_followed_authors: bool = False,
+        only_preprints: bool = False,
+    ) -> list[StoredPaper]:
+        clauses: list[str] = ["p.relevance_score >= ?"]
+        params: list[object] = [min_score]
+        if status is not None:
+            clauses.append("p.status = ?")
+            params.append(status)
+        if days_back is not None and days_back > 0:
+            cutoff = (date.today() - timedelta(days=days_back)).isoformat()
+            clauses.append("p.published_date IS NOT NULL AND p.published_date >= ?")
+            params.append(cutoff)
+        if only_followed_authors:
+            clauses.append("p.match_reasons_json LIKE ?")
+            params.append("%Autor seguido%")
+        if only_preprints:
+            clauses.append("p.is_preprint = 1")
+        if query and query.strip():
+            like = f"%{query.strip()}%"
+            clauses.append(
+                """(
+                    p.title LIKE ? COLLATE NOCASE
+                    OR COALESCE(p.abstract, '') LIKE ? COLLATE NOCASE
+                    OR COALESCE(p.journal, '') LIKE ? COLLATE NOCASE
+                    OR p.user_notes LIKE ? COLLATE NOCASE
+                    OR EXISTS (
+                        SELECT 1 FROM paper_authors pa
+                        WHERE pa.paper_id = p.id AND pa.name LIKE ? COLLATE NOCASE
+                    )
+                )"""
+            )
+            params.extend([like, like, like, like, like])
+        params.append(limit)
+        where_sql = " AND ".join(clauses)
+        rows = self._conn.execute(
+            f"""
+            SELECT p.* FROM papers p
+            WHERE {where_sql}
+            ORDER BY p.relevance_score DESC, COALESCE(p.published_date, '') DESC, p.id DESC
+            LIMIT ?
+            """,
+            params,
+        ).fetchall()
+        return [self._hydrate_paper(row) for row in rows]
+
+    def get_last_sync_run(self) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": int(row["id"]),
+            "started_at": row["started_at"],
+            "finished_at": row["finished_at"],
+            "fetched_by_source": json.loads(row["fetched_by_source_json"]),
+            "inserted_count": int(row["inserted_count"]),
+            "merged_count": int(row["merged_count"]),
+            "skipped_count": int(row["skipped_count"]),
+            "errors": json.loads(row["errors_json"]),
+        }
+
+    def record_sync_run(self, report: SyncReport) -> int:
+        with self._conn:
+            cursor = self._conn.execute(
+                """
+                INSERT INTO sync_runs (
+                    started_at, finished_at, fetched_by_source_json,
+                    inserted_count, merged_count, skipped_count, errors_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    report.started_at,
+                    report.finished_at,
+                    json.dumps(report.fetched_by_source, ensure_ascii=False),
+                    report.inserted_count,
+                    report.merged_count,
+                    report.skipped_count,
+                    json.dumps(report.errors, ensure_ascii=False),
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def get_stats(self) -> dict[str, int]:
+        total = int(self._conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0])
+        inbox = int(self._conn.execute("SELECT COUNT(*) FROM papers WHERE status = 'inbox'").fetchone()[0])
+        saved = int(self._conn.execute("SELECT COUNT(*) FROM papers WHERE status = 'saved'").fetchone()[0])
+        dismissed = int(
+            self._conn.execute("SELECT COUNT(*) FROM papers WHERE status = 'dismissed'").fetchone()[0]
+        )
+        with_abstract = int(
+            self._conn.execute(
+                "SELECT COUNT(*) FROM papers WHERE abstract IS NOT NULL AND TRIM(abstract) != ''"
+            ).fetchone()[0]
+        )
+        multi_source = int(
+            self._conn.execute(
+                """
+                SELECT COUNT(*) FROM (
+                    SELECT paper_id FROM paper_sources
+                    GROUP BY paper_id
+                    HAVING COUNT(DISTINCT source_name) > 1
+                )
+                """
+            ).fetchone()[0]
+        )
+        abstract_pct = (with_abstract * 100 // total) if total else 0
+        return {
+            "total": total,
+            "inbox": inbox,
+            "saved": saved,
+            "dismissed": dismissed,
+            "with_abstract": with_abstract,
+            "abstract_pct": abstract_pct,
+            "multi_source": multi_source,
+        }

@@ -1,0 +1,251 @@
+"""Tests offline de la aplicación web local (FastAPI TestClient + DB temporal)."""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+from types import TracebackType
+
+from fastapi.testclient import TestClient
+
+from paper_today.config import AppConfig
+from paper_today.models import AuthorProfile, AuthorRef, JournalProfile, Paper
+from paper_today.web import create_app
+
+
+class _FakeOpenAlex:
+    def __init__(self, config: AppConfig) -> None:
+        self.config = config
+
+    def __enter__(self) -> _FakeOpenAlex:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        pass
+
+    def fetch_by_author_ids(self, author_ids: list[str], days_back: int = 365, limit: int = 50) -> list[Paper]:
+        return [
+            Paper(
+                title="Porous media relaxometry by Tito Bonagamba group",
+                source_name="openalex",
+                source_id="W1001",
+                url="https://doi.org/10.1016/j.jmr.2026.1001",
+                published_date=date.today(),
+                authors=[
+                    AuthorRef(name="Student One", position="first"),
+                    AuthorRef(name="Tito José Bonagamba", openalex_id="A5003046925", position="last"),
+                ],
+                journal="Journal of Magnetic Resonance",
+                abstract="We apply TD-NMR relaxometry to carbonate porous media.",
+                doi="10.1016/j.jmr.2026.1001",
+                is_preprint=False,
+            )
+        ]
+
+    def fetch_by_journals(
+        self,
+        issns: list[str],
+        search_query: str | None = None,
+        title_and_abstract_query: str | None = None,
+        days_back: int = 180,
+        limit: int = 15,
+    ) -> list[Paper]:
+        return []
+
+    def fetch_by_keywords(
+        self,
+        query: str,
+        days_back: int = 180,
+        limit: int = 15,
+        title_and_abstract_only: bool = True,
+    ) -> list[Paper]:
+        return []
+
+    def search_authors(self, name: str, limit: int = 6) -> list[AuthorProfile]:
+        return [
+            AuthorProfile(
+                openalex_id="A999999",
+                display_name="Bernhard Blümich",
+                orcid="0000-0002-1234-5678",
+                institution="RWTH Aachen University",
+                country_code="DE",
+                works_count=500,
+                cited_by_count=20000,
+            )
+        ]
+
+    def search_journals(self, name: str, limit: int = 6) -> list[JournalProfile]:
+        return [
+            JournalProfile(
+                name="Magnetic Resonance in Chemistry",
+                issn="0749-1581",
+                openalex_id="S12345",
+                publisher="Wiley",
+            )
+        ]
+
+
+class _FakeArxiv:
+    def __init__(self, config: AppConfig) -> None:
+        self.config = config
+
+    def __enter__(self) -> _FakeArxiv:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        pass
+
+    def fetch_by_keywords(self, query: str, days_back: int = 365, limit: int = 15) -> list[Paper]:
+        return [
+            Paper(
+                title="Single-sided NMR prototype for oil reservoir rocks",
+                source_name="arxiv",
+                source_id="2612.00099v1",
+                url="https://arxiv.org/abs/2612.00099v1",
+                published_date=date.today(),
+                authors=[AuthorRef(name="Lucía Fernández", position="first")],
+                journal="arXiv (preprint)",
+                abstract="A low-cost unilateral NMR sensor for porous rocks.",
+                arxiv_id="2612.00099v1",
+                is_preprint=True,
+            )
+        ]
+
+
+def _make_client(tmp_path: Path) -> TestClient:
+    cfg = AppConfig(
+        openalex_api_key="test-key",
+        openalex_email="test@example.com",
+        db_path=tmp_path / "test.db",
+    )
+    app = create_app(
+        config=cfg,
+        openalex_factory=_FakeOpenAlex,
+        arxiv_factory=_FakeArxiv,
+    )
+    return TestClient(app)
+
+
+def test_pages_sync_filters_and_triage(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+
+    # 1. Vistas iniciales OK
+    for route in ("/", "/saved", "/dismissed", "/config", "/static/styles.css", "/static/app.js"):
+        assert client.get(route).status_code == 200
+
+    # 2. Sync con fuentes stub
+    sync_resp = client.post("/api/sync?days_back=180")
+    assert sync_resp.status_code == 200
+    payload = sync_resp.json()
+    assert payload["inserted_count"] == 2
+    assert payload["stats"]["inbox"] == 2
+
+    # 3. Muro muestra ambos papers con motivos
+    inbox_html = client.get("/").text
+    assert "Porous media relaxometry by Tito Bonagamba group" in inbox_html
+    assert "Single-sided NMR prototype for oil reservoir rocks" in inbox_html
+    assert "Autor seguido" in inbox_html
+
+    # 4. Filtros: solo autores seguidos y solo preprints
+    authors_html = client.get("/?authors_only=1").text
+    assert "Tito Bonagamba" in authors_html
+    assert "Single-sided NMR prototype" not in authors_html
+
+    preprints_html = client.get("/?preprints_only=1").text
+    assert "Single-sided NMR prototype" in preprints_html
+    assert "Tito Bonagamba" not in preprints_html
+
+    # 5. Triage: guardar paper 1 con etiquetas y nota
+    save_resp = client.post(
+        "/api/papers/1/status",
+        json={"status": "saved", "tags": ["Competencia", "Idea"], "notes": "Comparar T2"},
+    )
+    assert save_resp.status_code == 200
+    assert save_resp.json()["stats"]["saved"] == 1
+    assert save_resp.json()["stats"]["inbox"] == 1
+
+    saved_html = client.get("/saved").text
+    assert "Porous media relaxometry" in saved_html
+    assert "Comparar T2" in saved_html
+
+    # 6. Descartar paper 2 y restaurarlo
+    dismiss_resp = client.post("/api/papers/2/status", json={"status": "dismissed"})
+    assert dismiss_resp.status_code == 200
+    assert "Single-sided NMR prototype" in client.get("/dismissed").text
+
+    restore_resp = client.post("/api/papers/2/status", json={"status": "inbox"})
+    assert restore_resp.status_code == 200
+    assert restore_resp.json()["stats"]["inbox"] == 1
+
+
+def test_config_crud_search_and_rescore(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    client.post("/api/sync?days_back=180")
+
+    # Buscador en vivo de autores y revistas
+    author_search = client.get("/api/search/authors?q=Blumich")
+    assert author_search.status_code == 200
+    assert "Bernhard Blümich" in author_search.text
+    assert "+ Seguir" in author_search.text
+
+    journal_search = client.get("/api/search/journals?q=Magnetic")
+    assert journal_search.status_code == 200
+    assert "Magnetic Resonance in Chemistry" in journal_search.text
+
+    # Agregar autor vía formulario
+    add_author = client.post(
+        "/config/authors",
+        data={
+            "display_name": "Bernhard Blümich",
+            "openalex_id": "A999999",
+            "institution": "RWTH Aachen University",
+            "country_code": "DE",
+            "role_filter": "last",
+        },
+        follow_redirects=True,
+    )
+    assert add_author.status_code == 200
+    assert "Bernhard Blümich" in add_author.text
+
+    # Agregar revista vía formulario
+    add_journal = client.post(
+        "/config/journals",
+        data={"name": "Magnetic Resonance in Chemistry", "issn": "0749-1581", "kind": "rmn"},
+        follow_redirects=True,
+    )
+    assert add_journal.status_code == 200
+    assert "Magnetic Resonance in Chemistry" in add_journal.text
+
+    # Agregar regla de keyword y verificar recálculo
+    add_rule = client.post(
+        "/config/rules",
+        data={
+            "name": "Sensores portátiles",
+            "terms": "unilateral nmr sensor, portable nmr",
+            "require_any": "",
+            "exclude": "",
+            "weight": "40",
+        },
+        follow_redirects=True,
+    )
+    assert add_rule.status_code == 200
+    assert "Sensores portátiles" in add_rule.text
+
+    # Verificar que el paper de arXiv ahora matchea la nueva regla
+    inbox_html = client.get("/").text
+    assert "Sensores portátiles" in inbox_html
+
+    # Endpoint /api/rescore
+    rescore = client.post("/api/rescore")
+    assert rescore.status_code == 200
+    assert rescore.json()["updated"] == 2

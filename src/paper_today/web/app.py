@@ -1,0 +1,466 @@
+"""Rutas y configuración de la aplicación web local (FastAPI + Jinja2)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Generator
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from paper_today.config import AppConfig
+from paper_today.models import FollowedAuthor, FollowedJournal, KeywordRule
+from paper_today.services import SyncService
+from paper_today.sources import ArxivSource, OpenAlexSource, SourceError
+from paper_today.storage import PaperRepository
+
+WEB_DIR = Path(__file__).resolve().parent
+TEMPLATES_DIR = WEB_DIR / "templates"
+STATIC_DIR = WEB_DIR / "static"
+
+SUGGESTED_TAGS = ["Competencia", "Idea", "Método", "Citar"]
+
+
+def _split_csv(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def _parse_days(raw: str | None) -> int | None:
+    if not raw or raw.lower() == "all":
+        return None
+    try:
+        value = int(raw)
+        return value if value > 0 else None
+    except ValueError:
+        return None
+
+
+def _base_context(request: Request, repo: PaperRepository, active_tab: str) -> dict[str, Any]:
+    return {
+        "request": request,
+        "active_tab": active_tab,
+        "stats": repo.get_stats(),
+        "last_sync": repo.get_last_sync_run(),
+        "suggested_tags": SUGGESTED_TAGS,
+    }
+
+
+def create_app(
+    config: AppConfig | None = None,
+    openalex_factory: Callable[[AppConfig], Any] | None = None,
+    arxiv_factory: Callable[[AppConfig], Any] | None = None,
+) -> FastAPI:
+    """Construye la aplicación FastAPI lista para correr localmente o testear."""
+    cfg = config or AppConfig.from_env()
+    oa_factory = openalex_factory or OpenAlexSource
+    ax_factory = arxiv_factory or ArxivSource
+
+    # Asegurar esquema inicial y datos semilla antes del primer request
+    with PaperRepository(cfg.db_path) as init_repo:
+        init_repo.init_db()
+        init_repo.seed_defaults_if_empty()
+
+    app = FastAPI(title="Paper Today · RMN", version="0.2.0")
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+    def get_repo() -> Generator[PaperRepository, None, None]:
+        repo = PaperRepository(cfg.db_path)
+        try:
+            yield repo
+        finally:
+            repo.close()
+
+    # ------------------------------------------------------------------
+    # Vistas HTML principales
+    # ------------------------------------------------------------------
+
+    @app.get("/", response_class=HTMLResponse)
+    def view_inbox(
+        request: Request,
+        q: str = Query(default=""),
+        days: str = Query(default="all"),
+        authors_only: str | None = Query(default=None),
+        preprints_only: str | None = Query(default=None),
+        relevant_only: str | None = Query(default=None),
+        min_score: float = Query(default=0.0),
+        repo: PaperRepository = Depends(get_repo),
+    ) -> HTMLResponse:
+        days_int = _parse_days(days)
+        only_authors = bool(authors_only)
+        only_preprints = bool(preprints_only)
+        effective_min_score = max(min_score, 1.0) if relevant_only else min_score
+
+        papers = repo.list_papers(
+            status="inbox",
+            min_score=effective_min_score,
+            limit=200,
+            query=q or None,
+            days_back=days_int,
+            only_followed_authors=only_authors,
+            only_preprints=only_preprints,
+        )
+        ctx = _base_context(request, repo, active_tab="inbox")
+        ctx.update(
+            {
+                "page_title": "Muro de novedades",
+                "page_subtitle": "Papers sin revisar ordenados por relevancia explicable.",
+                "view_status": "inbox",
+                "papers": papers,
+                "filters": {
+                    "q": q,
+                    "days": days,
+                    "authors_only": only_authors,
+                    "preprints_only": only_preprints,
+                    "relevant_only": bool(relevant_only),
+                },
+            }
+        )
+        return templates.TemplateResponse(request, "feed.html", ctx)
+
+    @app.get("/saved", response_class=HTMLResponse)
+    def view_saved(
+        request: Request,
+        q: str = Query(default=""),
+        repo: PaperRepository = Depends(get_repo),
+    ) -> HTMLResponse:
+        papers = repo.list_papers(status="saved", min_score=0.0, limit=300, query=q or None)
+        ctx = _base_context(request, repo, active_tab="saved")
+        ctx.update(
+            {
+                "page_title": "Guardados",
+                "page_subtitle": "Tu selección curada con etiquetas y notas personales.",
+                "view_status": "saved",
+                "papers": papers,
+                "filters": {
+                    "q": q,
+                    "days": "all",
+                    "authors_only": False,
+                    "preprints_only": False,
+                    "relevant_only": False,
+                },
+            }
+        )
+        return templates.TemplateResponse(request, "feed.html", ctx)
+
+    @app.get("/dismissed", response_class=HTMLResponse)
+    def view_dismissed(
+        request: Request,
+        q: str = Query(default=""),
+        repo: PaperRepository = Depends(get_repo),
+    ) -> HTMLResponse:
+        papers = repo.list_papers(status="dismissed", min_score=0.0, limit=200, query=q or None)
+        ctx = _base_context(request, repo, active_tab="dismissed")
+        ctx.update(
+            {
+                "page_title": "Descartados",
+                "page_subtitle": "Papers ocultos del muro. Podés restaurarlos en cualquier momento.",
+                "view_status": "dismissed",
+                "papers": papers,
+                "filters": {
+                    "q": q,
+                    "days": "all",
+                    "authors_only": False,
+                    "preprints_only": False,
+                    "relevant_only": False,
+                },
+            }
+        )
+        return templates.TemplateResponse(request, "feed.html", ctx)
+
+    @app.get("/config", response_class=HTMLResponse)
+    def view_config(
+        request: Request,
+        msg: str | None = Query(default=None),
+        err: str | None = Query(default=None),
+        repo: PaperRepository = Depends(get_repo),
+    ) -> HTMLResponse:
+        ctx = _base_context(request, repo, active_tab="config")
+        ctx.update(
+            {
+                "authors": repo.list_followed_authors(enabled_only=False),
+                "journals": repo.list_followed_journals(enabled_only=False),
+                "rules": repo.list_keyword_rules(enabled_only=False),
+                "has_openalex_key": bool(cfg.openalex_api_key),
+                "msg": msg,
+                "err": err,
+            }
+        )
+        return templates.TemplateResponse(request, "config.html", ctx)
+
+    # ------------------------------------------------------------------
+    # API interna (triage, sync, recálculo y buscadores en vivo)
+    # ------------------------------------------------------------------
+
+    @app.post("/api/papers/{paper_id}/status")
+    async def api_update_paper_status(
+        paper_id: int,
+        request: Request,
+        repo: PaperRepository = Depends(get_repo),
+    ) -> JSONResponse:
+        stored = repo.get_paper(paper_id)
+        if stored is None:
+            raise HTTPException(status_code=404, detail="Paper no encontrado")
+
+        content_type = request.headers.get("content-type", "")
+        tags: list[str] | None = None
+        notes: str | None = None
+        if "application/json" in content_type:
+            payload = await request.json()
+            status = str(payload.get("status") or stored.status)
+            if "tags" in payload and isinstance(payload["tags"], list):
+                tags = [str(t).strip() for t in payload["tags"] if str(t).strip()]
+            if "notes" in payload and payload["notes"] is not None:
+                notes = str(payload["notes"])
+        else:
+            form = await request.form()
+            status = str(form.get("status") or stored.status)
+            if "tags" in form:
+                tags = _split_csv(str(form.get("tags")))
+            if "notes" in form:
+                notes = str(form.get("notes"))
+
+        try:
+            repo.update_paper_status(paper_id, status=status, tags=tags, notes=notes)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return JSONResponse(
+            {
+                "ok": True,
+                "paper_id": paper_id,
+                "status": status,
+                "tags": tags if tags is not None else stored.user_tags,
+                "notes": notes if notes is not None else stored.user_notes,
+                "stats": repo.get_stats(),
+            }
+        )
+
+    @app.post("/api/sync")
+    def api_sync(
+        days_back: int = Query(default=180, ge=1, le=1825),
+        repo: PaperRepository = Depends(get_repo),
+    ) -> JSONResponse:
+        with oa_factory(cfg) as openalex, ax_factory(cfg) as arxiv:
+            service = SyncService(repo=repo, openalex=openalex, arxiv=arxiv)
+            report = service.run_sync(days_back=days_back)
+
+        return JSONResponse(
+            {
+                "ok": True,
+                "fetched_by_source": report.fetched_by_source,
+                "inserted_count": report.inserted_count,
+                "merged_count": report.merged_count,
+                "skipped_count": report.skipped_count,
+                "errors": report.errors,
+                "stats": repo.get_stats(),
+            }
+        )
+
+    @app.post("/api/rescore")
+    def api_rescore(repo: PaperRepository = Depends(get_repo)) -> JSONResponse:
+        updated = SyncService(repo=repo).recalculate_all_scores()
+        return JSONResponse({"ok": True, "updated": updated, "stats": repo.get_stats()})
+
+    @app.get("/api/search/authors", response_class=HTMLResponse)
+    def api_search_authors(
+        request: Request,
+        q: str = Query(default=""),
+    ) -> HTMLResponse:
+        query = q.strip()
+        if len(query) < 2:
+            return templates.TemplateResponse(
+                request,
+                "partials/search_results.html",
+                {"kind": "authors", "results": [], "error": None, "query": query},
+            )
+        error: str | None = None
+        results: list[Any] = []
+        try:
+            with oa_factory(cfg) as openalex:
+                results = openalex.search_authors(query, limit=6)
+        except SourceError as exc:
+            error = str(exc)
+        return templates.TemplateResponse(
+            request,
+            "partials/search_results.html",
+            {"kind": "authors", "results": results, "error": error, "query": query},
+        )
+
+    @app.get("/api/search/journals", response_class=HTMLResponse)
+    def api_search_journals(
+        request: Request,
+        q: str = Query(default=""),
+    ) -> HTMLResponse:
+        query = q.strip()
+        if len(query) < 2:
+            return templates.TemplateResponse(
+                request,
+                "partials/search_results.html",
+                {"kind": "journals", "results": [], "error": None, "query": query},
+            )
+        error: str | None = None
+        results: list[Any] = []
+        try:
+            with oa_factory(cfg) as openalex:
+                results = openalex.search_journals(query, limit=6)
+        except SourceError as exc:
+            error = str(exc)
+        return templates.TemplateResponse(
+            request,
+            "partials/search_results.html",
+            {"kind": "journals", "results": results, "error": error, "query": query},
+        )
+
+    # ------------------------------------------------------------------
+    # Acciones de formulario en /config (con recálculo automático)
+    # ------------------------------------------------------------------
+
+    @app.post("/config/authors")
+    def config_add_author(
+        display_name: str = Form(...),
+        openalex_id: str = Form(default=""),
+        orcid: str = Form(default=""),
+        institution: str = Form(default=""),
+        country_code: str = Form(default=""),
+        role_filter: str = Form(default="any"),
+        repo: PaperRepository = Depends(get_repo),
+    ) -> RedirectResponse:
+        try:
+            repo.add_followed_author(
+                FollowedAuthor(
+                    id=None,
+                    display_name=display_name,
+                    openalex_id=openalex_id.strip() or None,
+                    orcid=orcid.strip() or None,
+                    institution=institution.strip() or None,
+                    country_code=country_code.strip() or None,
+                    role_filter=role_filter if role_filter in ("any", "last", "first") else "any",
+                )
+            )
+            SyncService(repo=repo).recalculate_all_scores()
+        except ValueError as exc:
+            return RedirectResponse(f"/config?err={exc}", status_code=303)
+        return RedirectResponse("/config?msg=Autor+agregado+y+puntajes+recalculados", status_code=303)
+
+    @app.post("/config/authors/{author_id}/toggle")
+    def config_toggle_author(
+        author_id: int,
+        repo: PaperRepository = Depends(get_repo),
+    ) -> RedirectResponse:
+        repo.toggle_followed_author(author_id)
+        SyncService(repo=repo).recalculate_all_scores()
+        return RedirectResponse("/config?msg=Estado+de+autor+actualizado", status_code=303)
+
+    @app.post("/config/authors/{author_id}/role")
+    def config_role_author(
+        author_id: int,
+        role_filter: str = Form(...),
+        repo: PaperRepository = Depends(get_repo),
+    ) -> RedirectResponse:
+        try:
+            repo.update_followed_author_role(author_id, role_filter)
+            SyncService(repo=repo).recalculate_all_scores()
+        except ValueError as exc:
+            return RedirectResponse(f"/config?err={exc}", status_code=303)
+        return RedirectResponse("/config?msg=Filtro+de+rol+actualizado", status_code=303)
+
+    @app.post("/config/authors/{author_id}/delete")
+    def config_delete_author(
+        author_id: int,
+        repo: PaperRepository = Depends(get_repo),
+    ) -> RedirectResponse:
+        repo.delete_followed_author(author_id)
+        SyncService(repo=repo).recalculate_all_scores()
+        return RedirectResponse("/config?msg=Autor+eliminado", status_code=303)
+
+    @app.post("/config/journals")
+    def config_add_journal(
+        name: str = Form(...),
+        issn: str = Form(default=""),
+        openalex_id: str = Form(default=""),
+        kind: str = Form(default="rmn"),
+        repo: PaperRepository = Depends(get_repo),
+    ) -> RedirectResponse:
+        try:
+            repo.add_followed_journal(
+                FollowedJournal(
+                    id=None,
+                    name=name,
+                    issn=issn.strip() or None,
+                    openalex_id=openalex_id.strip() or None,
+                    kind=kind if kind in ("rmn", "general") else "rmn",
+                )
+            )
+            SyncService(repo=repo).recalculate_all_scores()
+        except ValueError as exc:
+            return RedirectResponse(f"/config?err={exc}", status_code=303)
+        return RedirectResponse("/config?msg=Revista+agregada+y+puntajes+recalculados", status_code=303)
+
+    @app.post("/config/journals/{journal_id}/toggle")
+    def config_toggle_journal(
+        journal_id: int,
+        repo: PaperRepository = Depends(get_repo),
+    ) -> RedirectResponse:
+        repo.toggle_followed_journal(journal_id)
+        SyncService(repo=repo).recalculate_all_scores()
+        return RedirectResponse("/config?msg=Estado+de+revista+actualizado", status_code=303)
+
+    @app.post("/config/journals/{journal_id}/delete")
+    def config_delete_journal(
+        journal_id: int,
+        repo: PaperRepository = Depends(get_repo),
+    ) -> RedirectResponse:
+        repo.delete_followed_journal(journal_id)
+        SyncService(repo=repo).recalculate_all_scores()
+        return RedirectResponse("/config?msg=Revista+eliminada", status_code=303)
+
+    @app.post("/config/rules")
+    def config_add_rule(
+        name: str = Form(...),
+        terms: str = Form(...),
+        require_any: str = Form(default=""),
+        exclude: str = Form(default=""),
+        weight: float = Form(default=30.0),
+        repo: PaperRepository = Depends(get_repo),
+    ) -> RedirectResponse:
+        try:
+            repo.add_keyword_rule(
+                KeywordRule(
+                    id=None,
+                    name=name,
+                    terms=_split_csv(terms),
+                    require_any=_split_csv(require_any),
+                    exclude=_split_csv(exclude),
+                    weight=max(1.0, min(weight, 100.0)),
+                )
+            )
+            SyncService(repo=repo).recalculate_all_scores()
+        except ValueError as exc:
+            return RedirectResponse(f"/config?err={exc}", status_code=303)
+        return RedirectResponse("/config?msg=Regla+guardada+y+puntajes+recalculados", status_code=303)
+
+    @app.post("/config/rules/{rule_id}/toggle")
+    def config_toggle_rule(
+        rule_id: int,
+        repo: PaperRepository = Depends(get_repo),
+    ) -> RedirectResponse:
+        repo.toggle_keyword_rule(rule_id)
+        SyncService(repo=repo).recalculate_all_scores()
+        return RedirectResponse("/config?msg=Estado+de+regla+actualizado", status_code=303)
+
+    @app.post("/config/rules/{rule_id}/delete")
+    def config_delete_rule(
+        rule_id: int,
+        repo: PaperRepository = Depends(get_repo),
+    ) -> RedirectResponse:
+        repo.delete_keyword_rule(rule_id)
+        SyncService(repo=repo).recalculate_all_scores()
+        return RedirectResponse("/config?msg=Regla+eliminada", status_code=303)
+
+    return app

@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}{{ page_title }} · Paper Today{% endblock %}
+
+{% block content %}
+<section class="page-header">
+  <div>
+    <h1>{{ page_title }}</h1>
+    <p class="page-subtitle">{{ page_subtitle }}</p>
+  </div>
+  <div class="result-count">
+    <strong id="visible-count">{{ papers|length }}</strong>
+    {% if papers|length == 1 %}resultado{% else %}resultados{% endif %}
+  </div>
+</section>
+
+<form class="filter-bar" method="get" action="{{ '/' if view_status == 'inbox' else '/' + view_status }}">
+  <input
+    type="search"
+    name="q"
+    value="{{ filters.q }}"
+    placeholder="Buscar por título, abstract, autor, revista o nota…"
+    class="input input-search"
+  >
+
+  {% if view_status == 'inbox' %}
+  <select name="days" class="select" aria-label="Ventana de fechas">
+    <option value="all" {% if filters.days == 'all' %}selected{% endif %}>Cualquier fecha</option>
+    <option value="7" {% if filters.days == '7' %}selected{% endif %}>Últimos 7 días</option>
+    <option value="30" {% if filters.days == '30' %}selected{% endif %}>Últimos 30 días</option>
+    <option value="90" {% if filters.days == '90' %}selected{% endif %}>Últimos 90 días</option>
+    <option value="365" {% if filters.days == '365' %}selected{% endif %}>Último año</option>
+  </select>
+
+  <label class="chip-check">
+    <input type="checkbox" name="authors_only" value="1" {% if filters.authors_only %}checked{% endif %}>
+    <span>Solo autores seguidos</span>
+  </label>
+
+  <label class="chip-check">
+    <input type="checkbox" name="preprints_only" value="1" {% if filters.preprints_only %}checked{% endif %}>
+    <span>Solo preprints</span>
+  </label>
+
+  <label class="chip-check">
+    <input type="checkbox" name="relevant_only" value="1" {% if filters.relevant_only %}checked{% endif %}>
+    <span>Solo con match (&gt;0)</span>
+  </label>
+  {% endif %}
+
+  <button type="submit" class="btn btn-secondary">Filtrar</button>
+  {% if filters.q or filters.days != 'all' or filters.authors_only or filters.preprints_only or filters.relevant_only %}
+    <a href="{{ '/' if view_status == 'inbox' else '/' + view_status }}" class="btn btn-ghost">Limpiar</a>
+  {% endif %}
+</form>
+
+<section class="paper-list" id="paper-list">
+  {% if papers %}
+    {% for item in papers %}
+      {% include "partials/paper_card.html" %}
+    {% endfor %}
+  {% else %}
+    <div class="empty-state">
+      {% if view_status == 'inbox' %}
+        <h2>No hay papers para mostrar</h2>
+        <p>Probá limpiar los filtros o presioná <strong>Actualizar</strong> para traer novedades desde OpenAlex y arXiv.</p>
+      {% elif view_status == 'saved' %}
+        <h2>Todavía no guardaste papers</h2>
+        <p>Desde el <strong>Muro</strong>, hacé clic en <strong>★ Guardar</strong> para armar tu lista curada con etiquetas y notas.</p>
+      {% else %}
+        <h2>Sin papers descartados</h2>
+        <p>Los artículos que descartes desde el muro aparecerán acá por si querés restaurarlos.</p>
+      {% endif %}
+    </div>
+  {% endif %}
+</section>
+{% endblock %}
