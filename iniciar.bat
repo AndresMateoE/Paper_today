@@ -53,10 +53,9 @@ if not defined UV_FOUND (
 )
 
 if not exist ".env" (
-    echo [Nota] No se encontro el archivo .env.
-    echo        La app funciona igual, pero para evitar limites diarios de OpenAlex
-    echo        conviene copiar .env.example a .env y pegar tu API key gratuita.
-    echo        Instrucciones en README.md.
+    echo [Nota] Todavia no hay API key cargada.
+    echo        Podes cargarla directo desde la pestana "Configuracion" en la app
+    echo        (o copiando .env.example a .env).
     echo.
 )
 
@@ -65,8 +64,9 @@ uv run python scripts/run_app.py
 if errorlevel 1 (
     echo.
     echo [ERROR] La aplicacion se cerro con un error.
+    pause
+    exit /b 1
 )
-pause
 exit /b 0
 
 :find_uv

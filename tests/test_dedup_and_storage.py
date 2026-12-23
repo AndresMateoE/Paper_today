@@ -273,3 +273,61 @@ def test_seed_migrates_existing_user_tags_into_saved_tags() -> None:
         names = {t.name for t in repo.list_tags()}
         assert "CarpetaVieja" in names
         assert "Competencia" in names
+
+
+def test_twin_journal_editions_merge_preferring_international() -> None:
+    german = Paper(
+        title="Hyperpolarization of Molecular Deuterium in Solution",
+        source_name="openalex",
+        source_id="WDE",
+        url="https://doi.org/10.1002/ange.202600001",
+        published_date=date(2026, 3, 9),
+        authors=[AuthorRef(name="Ilya Kuprov", openalex_id="A5035851986")],
+        journal="Angewandte Chemie",
+        doi="10.1002/ange.202600001",
+        is_preprint=False,
+    )
+    intl = Paper(
+        title="Hyperpolarization of Molecular Deuterium in Solution",
+        source_name="openalex",
+        source_id="WINT",
+        url="https://doi.org/10.1002/anie.202600001",
+        published_date=date(2026, 3, 8),
+        authors=[AuthorRef(name="Ilya Kuprov", openalex_id="A5035851986")],
+        journal="Angewandte Chemie International Edition",
+        doi="10.1002/anie.202600001",
+        is_preprint=False,
+    )
+    assert is_probable_duplicate(german, intl) is True
+    merged = merge_papers(german, intl)
+    assert merged.journal == "Angewandte Chemie International Edition"
+    assert merged.doi == "10.1002/anie.202600001"
+
+
+def test_export_and_import_profile_roundtrip_and_idempotency() -> None:
+    with PaperRepository(":memory:") as src_repo:
+        src_repo.init_db()
+        src_repo.seed_defaults_if_empty()
+        src_repo.add_tag("Tesis RMN", "#be185d")
+        exported = src_repo.export_profile()
+
+        assert exported["schema_version"] == 1
+        assert "papers" not in exported
+        assert "api_key" not in str(exported).lower()
+        assert len(exported["authors"]) >= 2
+        assert len(exported["journals"]) >= 5
+        assert len(exported["keyword_rules"]) >= 4
+        assert any(t["name"] == "Tesis RMN" for t in exported["saved_tags"])
+
+    with PaperRepository(":memory:") as dst_repo:
+        dst_repo.init_db()
+        counts1 = dst_repo.import_profile(exported)
+        assert counts1["authors"] == len(exported["authors"])
+        assert counts1["tags"] == len(exported["saved_tags"])
+
+        # Re-importar debe ser idempotente (sin duplicar filas)
+        dst_repo.import_profile(exported)
+        assert len(dst_repo.list_followed_authors()) == len(exported["authors"])
+        assert len(dst_repo.list_followed_journals()) == len(exported["journals"])
+        assert len(dst_repo.list_keyword_rules()) == len(exported["keyword_rules"])
+        assert any(t.name == "Tesis RMN" and t.color == "#be185d" for t in dst_repo.list_tags())

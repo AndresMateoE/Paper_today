@@ -3,11 +3,74 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
+
+
+def get_runtime_base_dir() -> Path:
+    """Carpeta base para datos persistentes (`.env` y `data/papers.db`).
+
+    Cuando corre empaquetado como `.exe` con PyInstaller, apunta a la carpeta
+    donde vive el ejecutable para que la base de datos quede afuera del binario.
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path.cwd()
+
+
+def get_web_assets_dir() -> Path:
+    """Carpeta donde residen `templates/` y `static/` (compatible con PyInstaller)."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if getattr(sys, "frozen", False) and meipass:
+        return Path(meipass) / "paper_today" / "web"
+    return Path(__file__).resolve().parent / "web"
+
+
+def save_env_settings(
+    env_path: Path,
+    openalex_api_key: str | None = None,
+    openalex_email: str | None = None,
+    clear_api_key: bool = False,
+) -> None:
+    """Actualiza o crea `.env` preservando comentarios y otras variables."""
+    lines: list[str] = []
+    if env_path.exists():
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+
+    updates: dict[str, str] = {}
+    if clear_api_key:
+        updates["OPENALEX_API_KEY"] = ""
+    elif openalex_api_key is not None and openalex_api_key.strip():
+        updates["OPENALEX_API_KEY"] = openalex_api_key.strip()
+
+    if openalex_email is not None and openalex_email.strip():
+        updates["OPENALEX_EMAIL"] = openalex_email.strip()
+
+    if not updates:
+        return
+
+    written_keys: set[str] = set()
+    new_lines: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in line:
+            key = line.split("=", 1)[0].strip()
+            if key in updates:
+                new_lines.append(f"{key}={updates[key]}")
+                written_keys.add(key)
+                continue
+        new_lines.append(line)
+
+    for key, value in updates.items():
+        if key not in written_keys:
+            new_lines.append(f"{key}={value}")
+
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
 
 
 @dataclass(slots=True)
@@ -18,19 +81,23 @@ class AppConfig:
     openalex_email: str = "paper-today-local@example.com"
     request_timeout: float = 20.0
     db_path: Path = Path("data/papers.db")
+    env_path: Path = Path(".env")
 
     @classmethod
     def from_env(cls) -> AppConfig:
         """Carga `.env` si existe y construye la configuración."""
-        load_dotenv()
+        base_dir = get_runtime_base_dir()
+        env_path = base_dir / ".env"
+        load_dotenv(dotenv_path=env_path)
         api_key = os.getenv("OPENALEX_API_KEY", "").strip() or None
         email = os.getenv("OPENALEX_EMAIL", "").strip() or "paper-today-local@example.com"
         db_raw = os.getenv("PAPER_TODAY_DB_PATH", "").strip()
-        db_path = Path(db_raw) if db_raw else Path("data/papers.db")
+        db_path = Path(db_raw) if db_raw else (base_dir / "data" / "papers.db")
         return cls(
             openalex_api_key=api_key,
             openalex_email=email,
             db_path=db_path,
+            env_path=env_path,
         )
 
 

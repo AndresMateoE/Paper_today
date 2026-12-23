@@ -126,6 +126,20 @@ class _FakeOpenAlex:
             ),
         ]
 
+    def fetch_signature_papers_for_authors(self, author_ids: list[str], max_authors_per_paper: int = 25) -> dict:
+        return {
+            "A777777": {
+                "title": "Signature paper on porous media NMR",
+                "year": 2024,
+                "journal": "JMR",
+                "url": "https://doi.org/10.1000/sig",
+                "cited_by_count": 42,
+            }
+        }
+
+    def fetch_cited_authors_for_dois(self, dois: list[str], max_refs: int = 35, max_authors_per_paper: int = 20) -> list[dict]:
+        return []
+
 
 class _FakeArxiv:
     def __init__(self, config: AppConfig) -> None:
@@ -197,11 +211,12 @@ class _FakeEuropePmc:
         return []
 
 
-def _make_client(tmp_path: Path) -> TestClient:
+def _make_client(tmp_path: Path, shutdown_callback=None) -> TestClient:
     cfg = AppConfig(
         openalex_api_key="test-key",
         openalex_email="test@example.com",
         db_path=tmp_path / "test.db",
+        env_path=tmp_path / ".env",
     )
     app = create_app(
         config=cfg,
@@ -209,6 +224,7 @@ def _make_client(tmp_path: Path) -> TestClient:
         arxiv_factory=_FakeArxiv,
         rss_factory=_FakeRss,
         europepmc_factory=_FakeEuropePmc,
+        shutdown_callback=shutdown_callback,
     )
     return TestClient(app)
 
@@ -216,9 +232,15 @@ def _make_client(tmp_path: Path) -> TestClient:
 def test_pages_sync_filters_and_triage(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
 
-    # 1. Vistas iniciales OK
+    # 1. Vistas iniciales OK (incluyen botón y modal de guía rápida)
     for route in ("/", "/saved", "/dismissed", "/config", "/static/styles.css", "/static/app.js"):
         assert client.get(route).status_code == 200
+
+    home_html = client.get("/").text
+    assert 'id="btn-open-guide"' in home_html
+    assert 'id="guide-modal"' in home_html
+    for tab_label in ("Muro", "Guardados", "Descartados", "Red", "Descubrir", "Configuración"):
+        assert tab_label in home_html
 
     # 2. Sync con fuentes stub
     sync_resp = client.post("/api/sync?days_back=180")
@@ -447,3 +469,108 @@ def test_network_page_cache_and_follow_endpoint(tmp_path: Path) -> None:
     r3 = client.get("/api/network/A5003046925?min_shared=2")
     nodes = {n["id"]: n for n in r3.json()["graph"]["nodes"]}
     assert nodes["A777777"]["is_followed"] is True
+
+
+def test_discover_page_refresh_follow_journal_and_dismiss(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    client.post("/api/sync?days_back=180")
+
+    # Refrescar descubrimientos con stubs (cachea redes + obtiene signature paper)
+    ref = client.post("/api/discover/refresh")
+    assert ref.status_code == 200
+    assert ref.json()["ok"] is True
+    assert ref.json()["networks_cached"] >= 1
+
+    # Render /discover con recomendación explicable
+    disc = client.get("/discover")
+    assert disc.status_code == 200
+    assert "Descubrir" in disc.text
+    assert "Ana Pérez" in disc.text
+    assert "Signature paper on porous media NMR" in disc.text
+
+    # Descartar y restaurar recomendación
+    dis = client.post(
+        "/api/discover/dismiss",
+        json={"kind": "author", "item_key": "A777777", "display_name": "Ana Pérez"},
+    )
+    assert dis.status_code == 200
+    assert dis.json()["dismissed_count"] == 1
+    assert "Ana Pérez" not in client.get("/discover").text
+
+    reset = client.post("/api/discover/reset-dismissed", follow_redirects=True)
+    assert reset.status_code == 200
+    assert "Ana Pérez" in reset.text
+
+    # Seguir revista vía API JSON
+    fj = client.post("/api/journals/follow", json={"name": "Magnetic Resonance in Chemistry", "kind": "rmn"})
+    assert fj.status_code == 200
+    assert fj.json()["ok"] is True
+
+
+def test_health_shutdown_settings_and_profile_export_import(tmp_path: Path) -> None:
+    import io
+    import json
+    import time
+
+    called = {"count": 0}
+
+    def _cb() -> None:
+        called["count"] += 1
+
+    client = _make_client(tmp_path, shutdown_callback=_cb)
+
+    # 1. Health check
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    assert health.json()["app"] == "paper-today"
+
+    # 2. Guardar OpenAlex API key y email en .env temporal sin filtrar la key en HTML
+    resp = client.post(
+        "/config/settings",
+        data={
+            "openalex_api_key": "MY_SECRET_KEY_12345",
+            "openalex_email": "investigador@uni.edu.ar",
+        },
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert "MY_SECRET_KEY_12345" not in resp.text
+    assert "Activa" in resp.text
+    env_content = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "OPENALEX_API_KEY=MY_SECRET_KEY_12345" in env_content
+    assert "OPENALEX_EMAIL=investigador@uni.edu.ar" in env_content
+
+    # 3. Exportar perfil JSON
+    exp = client.get("/config/export")
+    assert exp.status_code == 200
+    assert "paper-today-perfil.json" in exp.headers.get("content-disposition", "")
+    profile = exp.json()
+    assert profile["schema_version"] == 1
+    assert "MY_SECRET_KEY_12345" not in json.dumps(profile)
+
+    # 4. Importar perfil JSON modificando una regla nueva
+    profile["keyword_rules"].append(
+        {
+            "name": "Difusometría PFG",
+            "terms": ["pfg-nmr", "pulsed field gradient"],
+            "require_any": [],
+            "exclude": [],
+            "weight": 30.0,
+            "enabled": True,
+        }
+    )
+    raw = json.dumps(profile).encode("utf-8")
+    imp = client.post(
+        "/config/import",
+        files={"file": ("perfil.json", io.BytesIO(raw), "application/json")},
+        follow_redirects=True,
+    )
+    assert imp.status_code == 200
+    assert "Difusometría PFG" in imp.text
+
+    # 5. Shutdown invoca callback
+    sh = client.post("/api/shutdown")
+    assert sh.status_code == 200
+    assert sh.json()["ok"] is True
+    time.sleep(0.35)
+    assert called["count"] == 1

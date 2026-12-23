@@ -25,6 +25,60 @@
 {% endif %}
 
 <div class="config-grid">
+  <!-- 0. Conexión OpenAlex (API key gratuita) -->
+  <section class="config-card">
+    <div class="config-card-header">
+      <h2>Conexión OpenAlex (gratis)</h2>
+      <p class="muted small">
+        Cargá tu API key gratuita sin editar archivos a mano. Se guarda localmente en <code>.env</code> y nunca se exporta.
+        Pedila gratis en <a href="https://openalex.org/settings/api-key" target="_blank" rel="noopener noreferrer">openalex.org/settings/api-key</a>.
+      </p>
+    </div>
+    <form method="post" action="/config/settings" class="settings-form">
+      <label class="field">
+        <span>API key de OpenAlex {% if has_openalex_key %}<span class="badge badge-journal">Activa ({{ openalex_key_len }} caract.)</span>{% endif %}</span>
+        <input
+          type="password"
+          name="openalex_api_key"
+          class="input"
+          autocomplete="off"
+          placeholder="{% if has_openalex_key %}Dejá vacío para mantener la actual{% else %}Pegá tu API key gratuita acá{% endif %}"
+        >
+      </label>
+      <label class="field">
+        <span>Email de contacto (User-Agent)</span>
+        <input type="email" name="openalex_email" value="{{ openalex_email }}" class="input" placeholder="tu-email@institucion.edu.ar">
+      </label>
+      <div class="settings-actions">
+        <button type="submit" class="btn btn-primary btn-sm">Guardar conexión</button>
+        {% if has_openalex_key %}
+          <label class="chip-check small">
+            <input type="checkbox" name="clear_api_key" value="1">
+            <span>Quitar key actual</span>
+          </label>
+        {% endif %}
+      </div>
+    </form>
+  </section>
+
+  <!-- 0.5 Compartir perfil con colegas (.json) -->
+  <section class="config-card">
+    <div class="config-card-header">
+      <h2>Compartir perfil con colegas (.json)</h2>
+      <p class="muted small">
+        Exportá o importá tu pack de autores, revistas (+ RSS), reglas de RMN y carpetas/tags en 1 clic.
+        No incluye tu API key ni tus papers guardados.
+      </p>
+    </div>
+    <div class="profile-actions">
+      <a href="/config/export" class="btn btn-secondary">↓ Exportar perfil (.json)</a>
+      <form method="post" action="/config/import" enctype="multipart/form-data" class="import-form">
+        <input type="file" name="file" accept=".json,application/json" required class="input input-file">
+        <button type="submit" class="btn btn-save">↑ Importar perfil</button>
+      </form>
+    </div>
+  </section>
+
   <!-- 1. Autores seguidos -->
   <section class="config-card">
     <div class="config-card-header">

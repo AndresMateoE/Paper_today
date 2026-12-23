@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from paper_today.engine.dedup import normalize_journal_name
 from paper_today.models import (
     AuthorRef,
     EvaluationResult,
@@ -117,12 +118,12 @@ class RelevanceEngine:
                     break
 
         # 2. Detección de revista seguida
-        norm_journal = _normalize_text(paper.journal)
+        norm_journal = normalize_journal_name(paper.journal)
         is_pure_rmn_journal = False
         matched_general_journal_name: str | None = None
         if norm_journal:
             for journal in self.followed_journals:
-                if _normalize_text(journal.name) == norm_journal:
+                if normalize_journal_name(journal.name) == norm_journal:
                     if journal.kind == "rmn":
                         is_pure_rmn_journal = True
                         matched_journal = True

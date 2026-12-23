@@ -2,26 +2,29 @@
 
 from __future__ import annotations
 
+import json
+import threading
 from collections.abc import Callable, Generator
-from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from paper_today.config import TAG_COLOR_PALETTE, AppConfig
+from paper_today.config import TAG_COLOR_PALETTE, AppConfig, get_web_assets_dir, save_env_settings
 from paper_today.engine import build_coauthor_graph
 from paper_today.models import FollowedAuthor, FollowedJournal, KeywordRule
-from paper_today.services import SyncService
+from paper_today.services import DiscoveryService, SyncService
 from paper_today.sources import ArxivSource, EuropePmcSource, OpenAlexSource, RssSource, SourceError
 from paper_today.storage import PaperRepository
 
-WEB_DIR = Path(__file__).resolve().parent
+WEB_DIR = get_web_assets_dir()
 TEMPLATES_DIR = WEB_DIR / "templates"
 STATIC_DIR = WEB_DIR / "static"
+
+_MAX_IMPORT_BYTES = 2 * 1024 * 1024  # 2 MB
 
 
 def _split_csv(raw: str | None) -> list[str]:
@@ -59,6 +62,7 @@ def create_app(
     arxiv_factory: Callable[[AppConfig], Any] | None = None,
     rss_factory: Callable[[AppConfig], Any] | None = None,
     europepmc_factory: Callable[[AppConfig], Any] | None = None,
+    shutdown_callback: Callable[[], None] | None = None,
 ) -> FastAPI:
     """Construye la aplicación FastAPI lista para correr localmente o testear."""
     cfg = config or AppConfig.from_env()
@@ -72,7 +76,7 @@ def create_app(
         init_repo.init_db()
         init_repo.seed_defaults_if_empty()
 
-    app = FastAPI(title="Paper Today · RMN", version="0.2.0")
+    app = FastAPI(title="Paper Today · RMN", version="0.5.0")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
@@ -217,6 +221,32 @@ def create_app(
         )
         return templates.TemplateResponse(request, "feed.html", ctx)
 
+    @app.get("/discover", response_class=HTMLResponse)
+    def view_discover(
+        request: Request,
+        msg: str | None = Query(default=None),
+        repo: PaperRepository = Depends(get_repo),
+    ) -> HTMLResponse:
+        service = DiscoveryService(repo)
+        author_recs, journal_recs = service.build_recommendations(
+            limit_authors=15, limit_journals=10
+        )
+        cached_networks_count = len(repo.list_all_cached_author_networks(max_age_days=14))
+        followed_authors_count = len(repo.list_followed_authors(enabled_only=True))
+        ctx = _base_context(request, repo, active_tab="discover")
+        ctx.update(
+            {
+                "author_recs": author_recs,
+                "journal_recs": journal_recs,
+                "dismissed_count": repo.count_dismissed_recommendations(),
+                "cached_networks_count": cached_networks_count,
+                "followed_authors_count": followed_authors_count,
+                "has_openalex_key": bool(cfg.openalex_api_key),
+                "msg": msg,
+            }
+        )
+        return templates.TemplateResponse(request, "discover.html", ctx)
+
     @app.get("/config", response_class=HTMLResponse)
     def view_config(
         request: Request,
@@ -231,6 +261,8 @@ def create_app(
                 "journals": repo.list_followed_journals(enabled_only=False),
                 "rules": repo.list_keyword_rules(enabled_only=False),
                 "has_openalex_key": bool(cfg.openalex_api_key),
+                "openalex_key_len": len(cfg.openalex_api_key) if cfg.openalex_api_key else 0,
+                "openalex_email": cfg.openalex_email,
                 "msg": msg,
                 "err": err,
             }
@@ -261,6 +293,78 @@ def create_app(
     # ------------------------------------------------------------------
     # API interna (triage, sync, recálculo y buscadores en vivo)
     # ------------------------------------------------------------------
+
+    @app.get("/api/health")
+    def api_health() -> JSONResponse:
+        return JSONResponse({"ok": True, "app": "paper-today", "version": "0.5.0"})
+
+    @app.post("/api/shutdown")
+    def api_shutdown() -> JSONResponse:
+        if shutdown_callback is not None:
+            timer = threading.Timer(0.25, shutdown_callback)
+            timer.daemon = True
+            timer.start()
+        return JSONResponse({"ok": True, "message": "Apagando Paper Today..."})
+
+    @app.post("/config/settings")
+    def config_save_settings(
+        openalex_api_key: str = Form(default=""),
+        openalex_email: str = Form(default=""),
+        clear_api_key: str | None = Form(default=None),
+    ) -> RedirectResponse:
+        should_clear = bool(clear_api_key)
+        clean_key = openalex_api_key.strip()
+        clean_email = openalex_email.strip()
+        save_env_settings(
+            cfg.env_path,
+            openalex_api_key=clean_key if clean_key else None,
+            openalex_email=clean_email if clean_email else None,
+            clear_api_key=should_clear,
+        )
+        if should_clear:
+            cfg.openalex_api_key = None
+        elif clean_key:
+            cfg.openalex_api_key = clean_key
+        if clean_email:
+            cfg.openalex_email = clean_email
+        return RedirectResponse(
+            f"/config?msg={quote_plus('Configuración de OpenAlex guardada en .env')}",
+            status_code=303,
+        )
+
+    @app.get("/config/export")
+    def config_export_profile(repo: PaperRepository = Depends(get_repo)) -> JSONResponse:
+        profile = repo.export_profile()
+        return JSONResponse(
+            content=profile,
+            headers={"Content-Disposition": 'attachment; filename="paper-today-perfil.json"'},
+        )
+
+    @app.post("/config/import")
+    async def config_import_profile(
+        file: UploadFile = File(...),
+        repo: PaperRepository = Depends(get_repo),
+    ) -> RedirectResponse:
+        raw = await file.read()
+        if len(raw) > _MAX_IMPORT_BYTES:
+            return RedirectResponse(
+                f"/config?err={quote_plus('El archivo supera el límite de 2 MB.')}",
+                status_code=303,
+            )
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+            counts = repo.import_profile(payload)
+            SyncService(repo=repo).recalculate_all_scores()
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            return RedirectResponse(
+                f"/config?err={quote_plus(f'No se pudo importar el JSON: {exc}')}",
+                status_code=303,
+            )
+        msg = (
+            f"Perfil importado: {counts['authors']} autores, {counts['journals']} revistas, "
+            f"{counts['rules']} reglas y {counts['tags']} carpetas/tags."
+        )
+        return RedirectResponse(f"/config?msg={quote_plus(msg)}", status_code=303)
 
     @app.post("/api/papers/{paper_id}/status")
     async def api_update_paper_status(
@@ -420,6 +524,63 @@ def create_app(
         )
         SyncService(repo=repo).recalculate_all_scores()
         return JSONResponse({"ok": True, "author_id": author_id})
+
+    @app.post("/api/journals/follow")
+    async def api_follow_journal(
+        request: Request,
+        repo: PaperRepository = Depends(get_repo),
+    ) -> JSONResponse:
+        payload = await request.json()
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Falta name")
+        kind = str(payload.get("kind") or "rmn")
+        if kind not in ("rmn", "general"):
+            kind = "rmn"
+        journal_id = repo.add_followed_journal(
+            FollowedJournal(
+                id=None,
+                name=name,
+                issn=(str(payload.get("issn") or "").strip() or None),
+                kind=kind,
+            )
+        )
+        SyncService(repo=repo).recalculate_all_scores()
+        return JSONResponse({"ok": True, "journal_id": journal_id})
+
+    @app.post("/api/discover/refresh")
+    def api_discover_refresh(
+        repo: PaperRepository = Depends(get_repo),
+    ) -> JSONResponse:
+        with oa_factory(cfg) as openalex:
+            result = DiscoveryService(repo).refresh_from_openalex(openalex)
+        return JSONResponse({"ok": True, **result})
+
+    @app.post("/api/discover/dismiss")
+    async def api_discover_dismiss(
+        request: Request,
+        repo: PaperRepository = Depends(get_repo),
+    ) -> JSONResponse:
+        payload = await request.json()
+        kind = str(payload.get("kind") or "")
+        item_key = str(payload.get("item_key") or "").strip()
+        display_name = str(payload.get("display_name") or "").strip()
+        if kind not in ("author", "journal") or not item_key:
+            raise HTTPException(status_code=400, detail="Datos inválidos")
+        repo.dismiss_recommendation(kind=kind, item_key=item_key, display_name=display_name)
+        return JSONResponse(
+            {"ok": True, "dismissed_count": repo.count_dismissed_recommendations()}
+        )
+
+    @app.post("/api/discover/reset-dismissed")
+    def api_discover_reset_dismissed(
+        repo: PaperRepository = Depends(get_repo),
+    ) -> RedirectResponse:
+        repo.clear_dismissed_recommendations()
+        return RedirectResponse(
+            f"/discover?msg={quote_plus('Se restauraron las recomendaciones descartadas')}",
+            status_code=303,
+        )
 
     @app.get("/api/search/authors", response_class=HTMLResponse)
     def api_search_authors(

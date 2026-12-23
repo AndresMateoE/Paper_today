@@ -1,0 +1,177 @@
+{% extends "base.html" %}
+{% block title %}Descubrir · Paper Today{% endblock %}
+
+{% block content %}
+<section class="page-header">
+  <div>
+    <h1>Descubrir</h1>
+    <p class="page-subtitle">
+      Recomendaciones explicables de autores y revistas calculadas de forma determinística (cero IA paga) con tus autores seguidos, papers guardados y keywords.
+    </p>
+  </div>
+  <div class="header-tools">
+    <span class="small muted">
+      {{ cached_networks_count }}/{{ followed_authors_count }} redes cacheadas
+    </span>
+    <button type="button" id="btn-discover-refresh" class="btn btn-primary">
+      ↻ Actualizar descubrimientos
+    </button>
+  </div>
+</section>
+
+{% if msg %}
+  <div class="alert alert-ok">{{ msg }}</div>
+{% endif %}
+
+<div class="discover-grid">
+  <!-- Columna 1: Autores sugeridos -->
+  <section class="discover-col">
+    <div class="discover-col-header">
+      <h2>Autores sugeridos ({{ author_recs|length }})</h2>
+      <p class="small muted">Por coautoría con tus seguidos, presencia/citas en Guardados y solapamiento temático.</p>
+    </div>
+
+    {% if author_recs %}
+      <div class="discover-list">
+        {% for rec in author_recs %}
+          <article class="discover-card" data-rec-card>
+            <div class="card-top">
+              <div class="badges">
+                <span class="badge badge-score">{{ "%.0f"|format(rec.score) }} pts</span>
+                {% for sig in rec.signals %}
+                  {% if sig == 'Coautoría' %}
+                    <span class="badge badge-author">{{ sig }}</span>
+                  {% elif sig == 'Guardados' or sig == 'Citado' %}
+                    <span class="badge badge-journal">{{ sig }}</span>
+                  {% else %}
+                    <span class="badge badge-keyword">{{ sig }}</span>
+                  {% endif %}
+                {% endfor %}
+              </div>
+              {% if rec.country_code %}
+                <span class="badge badge-source">{{ rec.country_code }}</span>
+              {% endif %}
+            </div>
+
+            <h3 class="discover-name">{{ rec.display_name }}</h3>
+            <p class="discover-explanation">{{ rec.explanation }}</p>
+
+            {% if rec.signature_paper_title and rec.signature_paper_url %}
+              <div class="discover-paper-ref small">
+                Paper destacado:
+                <a href="{{ rec.signature_paper_url }}" target="_blank" rel="noopener noreferrer">
+                  {{ rec.signature_paper_title }}
+                </a>
+                {% if rec.signature_paper_citations %}
+                  <span class="muted">({{ rec.signature_paper_citations }} citas)</span>
+                {% endif %}
+              </div>
+            {% endif %}
+
+            <div class="discover-actions">
+              <button
+                type="button"
+                class="btn btn-save btn-sm"
+                data-discover-follow-author
+                data-name="{{ rec.display_name }}"
+                data-openalex-id="{{ rec.openalex_id or '' }}"
+                data-orcid="{{ rec.orcid or '' }}"
+                data-institution="{{ rec.institution or '' }}"
+                data-country-code="{{ rec.country_code or '' }}"
+              >+ Seguir</button>
+              {% if rec.openalex_id %}
+                <a href="/network?author_id={{ rec.openalex_id }}" class="btn btn-secondary btn-sm">Ver red</a>
+              {% endif %}
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm action-right"
+                data-discover-dismiss
+                data-kind="author"
+                data-key="{{ rec.key }}"
+                data-name="{{ rec.display_name }}"
+              >Descartar</button>
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-state">
+        <h2>Sin sugerencias de autores</h2>
+        <p>Presioná <strong>↻ Actualizar descubrimientos</strong> para ampliar las redes de coautoría y detectar investigadores nuevos.</p>
+      </div>
+    {% endif %}
+  </section>
+
+  <!-- Columna 2: Revistas sugeridas -->
+  <section class="discover-col">
+    <div class="discover-col-header">
+      <h2>Revistas sugeridas ({{ journal_recs|length }})</h2>
+      <p class="small muted">Donde publican tus autores seguidos o aparecen tus papers guardados y keywords (sin servidores de preprints).</p>
+    </div>
+
+    {% if journal_recs %}
+      <div class="discover-list">
+        {% for jrec in journal_recs %}
+          <article class="discover-card" data-rec-card>
+            <div class="card-top">
+              <div class="badges">
+                <span class="badge badge-score">{{ "%.0f"|format(jrec.score) }} pts</span>
+                {% for sig in jrec.signals %}
+                  {% if sig == 'Autores seguidos' %}
+                    <span class="badge badge-author">{{ sig }}</span>
+                  {% elif sig == 'Guardados' %}
+                    <span class="badge badge-journal">{{ sig }}</span>
+                  {% else %}
+                    <span class="badge badge-keyword">{{ sig }}</span>
+                  {% endif %}
+                {% endfor %}
+              </div>
+              <span class="badge {% if jrec.suggested_kind == 'rmn' %}badge-journal{% else %}badge-source{% endif %}">
+                Sugerida: {{ 'RMN' if jrec.suggested_kind == 'rmn' else 'General' }}
+              </span>
+            </div>
+
+            <h3 class="discover-name">{{ jrec.name }}</h3>
+            <p class="discover-explanation">{{ jrec.explanation }}</p>
+
+            <div class="discover-actions">
+              <select class="select select-sm discover-journal-kind" aria-label="Tipo de revista">
+                <option value="rmn" {% if jrec.suggested_kind == 'rmn' %}selected{% endif %}>RMN</option>
+                <option value="general" {% if jrec.suggested_kind == 'general' %}selected{% endif %}>General</option>
+              </select>
+              <button
+                type="button"
+                class="btn btn-save btn-sm"
+                data-discover-follow-journal
+                data-name="{{ jrec.name }}"
+              >+ Seguir</button>
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm action-right"
+                data-discover-dismiss
+                data-kind="journal"
+                data-key="{{ jrec.key }}"
+                data-name="{{ jrec.name }}"
+              >Descartar</button>
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-state">
+        <h2>Sin sugerencias de revistas</h2>
+        <p>A medida que guardes papers o actualices descubrimientos aparecerán revistas relevantes acá.</p>
+      </div>
+    {% endif %}
+  </section>
+</div>
+
+{% if dismissed_count > 0 %}
+  <div class="discover-footer">
+    <span class="small muted">Tenés {{ dismissed_count }} recomendación{% if dismissed_count != 1 %}es{% endif %} descartada{% if dismissed_count != 1 %}s{% endif %}.</span>
+    <form method="post" action="/api/discover/reset-dismissed" class="inline-form">
+      <button type="submit" class="btn btn-ghost btn-sm">Restaurar descartadas</button>
+    </form>
+  </div>
+{% endif %}
+{% endblock %}

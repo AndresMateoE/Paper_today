@@ -232,7 +232,183 @@
     });
   }
 
-  // Buscadores en vivo de autores y revistas en OpenAlex (/config)
+  // Pestaña Descubrir: refrescar desde OpenAlex, seguir y descartar recomendaciones
+  const discoverRefreshBtn = document.getElementById("btn-discover-refresh");
+  if (discoverRefreshBtn) {
+    discoverRefreshBtn.addEventListener("click", async () => {
+      discoverRefreshBtn.disabled = true;
+      discoverRefreshBtn.textContent = "Analizando red…";
+      showToast("Actualizando redes de coautoría, citas de guardados y papers destacados…", "ok");
+      try {
+        const resp = await fetch("/api/discover/refresh", { method: "POST" });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        const summary = `Listo: ${data.networks_cached} redes nuevas cacheadas, ${data.signatures_fetched} papers destacados, ${data.cited_authors_found} autores citados.`;
+        if (data.errors && data.errors.length > 0) {
+          showToast(`${summary} Avisos: ${data.errors.join(" | ")}`, "warn");
+        } else {
+          showToast(summary, "ok");
+        }
+        window.setTimeout(() => window.location.reload(), 900);
+      } catch (err) {
+        showToast(`Error actualizando descubrimientos: ${err.message}`, "err");
+        discoverRefreshBtn.disabled = false;
+        discoverRefreshBtn.textContent = "↻ Actualizar descubrimientos";
+      }
+    });
+  }
+
+  document.addEventListener("click", async (ev) => {
+    const followAuthorBtn = ev.target.closest("[data-discover-follow-author]");
+    if (followAuthorBtn) {
+      const card = followAuthorBtn.closest("[data-rec-card]");
+      followAuthorBtn.disabled = true;
+      try {
+        const resp = await fetch("/api/authors/follow", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            display_name: followAuthorBtn.dataset.name,
+            openalex_id: followAuthorBtn.dataset.openalexId || null,
+            orcid: followAuthorBtn.dataset.orcid || null,
+            institution: followAuthorBtn.dataset.institution || null,
+            country_code: followAuthorBtn.dataset.countryCode || null,
+            role_filter: "any",
+          }),
+        });
+        if (!resp.ok) throw new Error("No se pudo seguir al autor.");
+        showToast(`Ahora seguís a ${followAuthorBtn.dataset.name}.`, "ok");
+        if (card) {
+          card.classList.add("removing");
+          window.setTimeout(() => card.remove(), 220);
+        }
+      } catch (err) {
+        followAuthorBtn.disabled = false;
+        showToast(err.message, "err");
+      }
+      return;
+    }
+
+    const followJournalBtn = ev.target.closest("[data-discover-follow-journal]");
+    if (followJournalBtn) {
+      const card = followJournalBtn.closest("[data-rec-card]");
+      const kindSelect = card ? card.querySelector(".discover-journal-kind") : null;
+      followJournalBtn.disabled = true;
+      try {
+        const resp = await fetch("/api/journals/follow", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: followJournalBtn.dataset.name,
+            kind: kindSelect ? kindSelect.value : "rmn",
+          }),
+        });
+        if (!resp.ok) throw new Error("No se pudo seguir la revista.");
+        showToast(`Ahora seguís ${followJournalBtn.dataset.name}.`, "ok");
+        if (card) {
+          card.classList.add("removing");
+          window.setTimeout(() => card.remove(), 220);
+        }
+      } catch (err) {
+        followJournalBtn.disabled = false;
+        showToast(err.message, "err");
+      }
+      return;
+    }
+
+    const dismissBtn = ev.target.closest("[data-discover-dismiss]");
+    if (dismissBtn) {
+      const card = dismissBtn.closest("[data-rec-card]");
+      dismissBtn.disabled = true;
+      try {
+        const resp = await fetch("/api/discover/dismiss", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            kind: dismissBtn.dataset.kind,
+            item_key: dismissBtn.dataset.key,
+            display_name: dismissBtn.dataset.name || "",
+          }),
+        });
+        if (!resp.ok) throw new Error("No se pudo descartar.");
+        showToast(`Sugerencia oculta: ${dismissBtn.dataset.name}.`, "ok");
+        if (card) {
+          card.classList.add("removing");
+          window.setTimeout(() => card.remove(), 220);
+        }
+      } catch (err) {
+        dismissBtn.disabled = false;
+        showToast(err.message, "err");
+      }
+    }
+  });
+
+  // Guía rápida (modal de bienvenida la primera vez + botón ? Guía)
+  const GUIDE_STORAGE_KEY = "paper_today_guide_seen";
+  const guideModal = document.getElementById("guide-modal");
+  const btnOpenGuide = document.getElementById("btn-open-guide");
+
+  function openGuideModal() {
+    if (guideModal) guideModal.classList.remove("hidden");
+  }
+
+  function closeGuideModal(markSeen = true) {
+    if (guideModal) guideModal.classList.add("hidden");
+    if (markSeen) {
+      try {
+        window.localStorage.setItem(GUIDE_STORAGE_KEY, "1");
+      } catch {
+        // Ignorar si el navegador restringe localStorage
+      }
+    }
+  }
+
+  if (guideModal) {
+    try {
+      if (!window.localStorage.getItem(GUIDE_STORAGE_KEY)) {
+        openGuideModal();
+      }
+    } catch {
+      // No bloquear la app si localStorage no está disponible
+    }
+
+    if (btnOpenGuide) {
+      btnOpenGuide.addEventListener("click", openGuideModal);
+    }
+    guideModal.querySelectorAll("[data-guide-close]").forEach((el) => {
+      el.addEventListener("click", () => closeGuideModal(true));
+    });
+    guideModal.addEventListener("click", (ev) => {
+      if (ev.target === guideModal) closeGuideModal(true);
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && !guideModal.classList.contains("hidden")) {
+        closeGuideModal(true);
+      }
+    });
+  }
+
+  // Botón discreto "Apagar" servidor local en el pie de página
+  const shutdownBtn = document.getElementById("btn-shutdown");
+  if (shutdownBtn) {
+    shutdownBtn.addEventListener("click", async () => {
+      if (!window.confirm("¿Apagar el servidor local de Paper Today?")) return;
+      shutdownBtn.disabled = true;
+      try {
+        await fetch("/api/shutdown", { method: "POST" });
+        const mainEl = document.querySelector("main.main-content");
+        if (mainEl) {
+          mainEl.innerHTML =
+            '<div class="empty-state"><h2>Paper Today se apagó correctamente</h2><p>Ya podés cerrar esta pestaña del navegador. Para volver a usarlo, abrí <code>iniciar.bat</code>.</p></div>';
+        }
+      } catch {
+        shutdownBtn.disabled = false;
+        showToast("No se pudo enviar la señal de apagado.", "err");
+      }
+    });
+  }
+
+  // Buscadores en vivo de autores y revistas en OpenAlex (/config y /network)
   document.querySelectorAll(".search-box").forEach((form) => {
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();

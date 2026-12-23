@@ -64,6 +64,32 @@ def normalize_title(title: str) -> str:
     return _MULTISPACE_RE.sub(" ", text).strip()
 
 
+def normalize_journal_name(name: str | None) -> str:
+    """Normaliza un nombre de revista ignorando puntuación, acentos y artículo 'The '."""
+    if not name:
+        return ""
+    norm = normalize_title(name)
+    if norm.startswith("the "):
+        norm = norm[4:].strip()
+    return norm
+
+
+def _are_twin_journal_editions(j1: str | None, j2: str | None) -> bool:
+    """Detecta ediciones gemelas (ej. 'Angewandte Chemie' vs. '... International Edition')."""
+    n1 = normalize_journal_name(j1)
+    n2 = normalize_journal_name(j2)
+    if not n1 or not n2 or n1 == n2:
+        return False
+    short, long = (n1, n2) if len(n1) < len(n2) else (n2, n1)
+    if not long.startswith(short + " "):
+        return False
+    suffix = long[len(short) + 1 :]
+    return any(
+        suffix.startswith(marker)
+        for marker in ("international", "english", "german", "chinese", "edition")
+    )
+
+
 def extract_author_surnames(authors: list[AuthorRef]) -> set[str]:
     """Extrae apellidos normalizados de una lista de autores para desambiguación."""
     surnames: set[str] = set()
@@ -87,10 +113,26 @@ def is_probable_duplicate(existing: Paper, incoming: Paper) -> bool:
     if existing_arxiv and incoming_arxiv and existing_arxiv == incoming_arxiv:
         return True
 
-    # Si ambos son artículos revisados con DOIs distintos, son trabajos distintos
+    # Si ambos son artículos revisados con DOIs distintos, solo fusionar si son ediciones gemelas
     if existing_doi and incoming_doi and existing_doi != incoming_doi:
         if not existing.is_preprint and not incoming.is_preprint:
-            return False
+            norm_a = normalize_title(existing.title)
+            norm_b = normalize_title(incoming.title)
+            surnames_a = extract_author_surnames(existing.authors)
+            surnames_b = extract_author_surnames(incoming.authors)
+            dates_close = True
+            if existing.published_date and incoming.published_date:
+                dates_close = abs((existing.published_date - incoming.published_date).days) <= 30
+            is_twin = (
+                len(norm_a) >= 25
+                and norm_a == norm_b
+                and dates_close
+                and bool(surnames_a & surnames_b)
+                and _are_twin_journal_editions(existing.journal, incoming.journal)
+            )
+            if not is_twin:
+                return False
+            return True
 
     norm_a = normalize_title(existing.title)
     norm_b = normalize_title(incoming.title)
@@ -144,8 +186,15 @@ def merge_papers(existing: Paper, incoming: Paper) -> Paper:
     doi_existing = normalize_doi(existing.doi)
     doi_incoming = normalize_doi(incoming.doi)
     incoming_upgrades_preprint = existing.is_preprint and not incoming.is_preprint
+    incoming_is_intl_twin = (
+        not existing.is_preprint
+        and not incoming.is_preprint
+        and _are_twin_journal_editions(existing.journal, incoming.journal)
+        and "international" in normalize_journal_name(incoming.journal)
+        and "international" not in normalize_journal_name(existing.journal)
+    )
 
-    if incoming_upgrades_preprint:
+    if incoming_upgrades_preprint or incoming_is_intl_twin:
         merged_doi = doi_incoming or doi_existing
         merged_journal = incoming.journal or existing.journal
         merged_url = incoming.url or (f"https://doi.org/{merged_doi}" if merged_doi else existing.url)

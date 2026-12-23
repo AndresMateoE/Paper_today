@@ -2,11 +2,13 @@
 
 from .domain import (
     AuthorProfile,
+    AuthorRecommendation,
     AuthorRef,
     EvaluationResult,
     FollowedAuthor,
     FollowedJournal,
     JournalProfile,
+    JournalRecommendation,
     KeywordRule,
     Paper,
     SavedTag,
@@ -16,11 +18,13 @@ from .domain import (
 
 __all__ = [
     "AuthorProfile",
+    "AuthorRecommendation",
     "AuthorRef",
     "EvaluationResult",
     "FollowedAuthor",
     "FollowedJournal",
     "JournalProfile",
+    "JournalRecommendation",
     "KeywordRule",
     "Paper",
     "SavedTag",

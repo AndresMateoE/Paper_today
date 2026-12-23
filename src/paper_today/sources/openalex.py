@@ -259,6 +259,152 @@ class OpenAlexSource(SourceAdapter):
         )
         return [self._parse_work(raw) for raw in data.get("results", [])]
 
+    def fetch_signature_papers_for_authors(
+        self,
+        author_ids: list[str],
+        max_authors_per_paper: int = 25,
+    ) -> dict[str, dict[str, Any]]:
+        """Obtiene en 1 sola llamada batcheada el paper más citado de cada autor candidato."""
+        cleaned = [(_short_openalex_id(aid) or "").strip().upper() for aid in author_ids]
+        cleaned = list(dict.fromkeys(aid for aid in cleaned if aid.startswith("A")))[:15]
+        if not cleaned:
+            return {}
+
+        target_set = set(cleaned)
+        joined = "|".join(cleaned)
+        data = self._get_json(
+            "/works",
+            params={
+                "filter": f"authorships.author.id:{joined}",
+                "sort": "cited_by_count:desc",
+                "per-page": 60,
+                "select": "id,doi,title,publication_year,cited_by_count,primary_location,authorships",
+            },
+        )
+
+        best_by_author: dict[str, dict[str, Any]] = {}
+        for raw in data.get("results", []):
+            authorships = raw.get("authorships") or []
+            if max_authors_per_paper > 0 and len(authorships) > max_authors_per_paper:
+                continue
+            title = " ".join(str(raw.get("title") or "").split()).strip()
+            if not title:
+                continue
+            doi = _normalize_doi(raw.get("doi"))
+            primary = raw.get("primary_location") or {}
+            source_info = primary.get("source") or {}
+            url = (
+                f"https://doi.org/{doi}"
+                if doi
+                else (primary.get("landing_page_url") or raw.get("id") or "")
+            )
+            cites = int(raw.get("cited_by_count") or 0)
+            entry = {
+                "title": title,
+                "year": raw.get("publication_year"),
+                "journal": source_info.get("display_name") or "",
+                "url": url,
+                "cited_by_count": cites,
+            }
+            for auth in authorships:
+                aid = (_short_openalex_id((auth.get("author") or {}).get("id")) or "").upper()
+                if aid not in target_set:
+                    continue
+                prev = best_by_author.get(aid)
+                if prev is None or cites > int(prev.get("cited_by_count") or 0):
+                    best_by_author[aid] = entry
+
+        return best_by_author
+
+    def fetch_cited_authors_for_dois(
+        self,
+        dois: list[str],
+        max_refs: int = 35,
+        max_authors_per_paper: int = 20,
+    ) -> list[dict[str, Any]]:
+        """Devuelve autores frecuentemente citados en una lista de DOIs (papers guardados)."""
+        cleaned_dois = [_normalize_doi(d) for d in dois]
+        cleaned_dois = list(dict.fromkeys(d for d in cleaned_dois if d))[:10]
+        if not cleaned_dois:
+            return []
+
+        doi_filter = "|".join(cleaned_dois)
+        saved_data = self._get_json(
+            "/works",
+            params={
+                "filter": f"doi:{doi_filter}",
+                "per-page": len(cleaned_dois),
+                "select": "id,doi,title,referenced_works",
+            },
+        )
+
+        ref_to_citing_titles: dict[str, list[str]] = {}
+        for raw in saved_data.get("results", []):
+            citing_title = " ".join(str(raw.get("title") or "").split()).strip()
+            for ref_url in raw.get("referenced_works") or []:
+                ref_id = (_short_openalex_id(ref_url) or "").upper()
+                if not ref_id.startswith("W"):
+                    continue
+                ref_to_citing_titles.setdefault(ref_id, []).append(citing_title)
+
+        if not ref_to_citing_titles:
+            return []
+
+        # Priorizar referencias compartidas por más de un paper guardado
+        ranked_refs = sorted(
+            ref_to_citing_titles.items(),
+            key=lambda item: -len(item[1]),
+        )[:max_refs]
+        ref_ids = [rid for rid, _ in ranked_refs]
+        refs_data = self._get_json(
+            "/works",
+            params={
+                "filter": f"openalex:{'|'.join(ref_ids)}",
+                "per-page": len(ref_ids),
+                "select": "id,title,authorships",
+            },
+        )
+
+        cited_authors: dict[str, dict[str, Any]] = {}
+        for raw in refs_data.get("results", []):
+            authorships = raw.get("authorships") or []
+            if max_authors_per_paper > 0 and len(authorships) > max_authors_per_paper:
+                continue
+            ref_id = (_short_openalex_id(raw.get("id")) or "").upper()
+            citing_titles = ref_to_citing_titles.get(ref_id, [])
+            for auth in authorships:
+                a_data = auth.get("author") or {}
+                aid = (_short_openalex_id(a_data.get("id")) or "").upper()
+                if not aid.startswith("A"):
+                    continue
+                insts = auth.get("institutions") or []
+                inst = insts[0] if insts else None
+                orcid_raw = a_data.get("orcid")
+                orcid = orcid_raw.rstrip("/").split("/")[-1] if orcid_raw else None
+                entry = cited_authors.get(aid)
+                if entry is None:
+                    entry = {
+                        "openalex_id": aid,
+                        "name": a_data.get("display_name") or "Autor desconocido",
+                        "orcid": orcid,
+                        "institution": inst.get("display_name") if isinstance(inst, dict) else None,
+                        "country_code": inst.get("country_code") if isinstance(inst, dict) else None,
+                        "citing_saved_titles": [],
+                    }
+                    cited_authors[aid] = entry
+                else:
+                    if not entry["institution"] and isinstance(inst, dict) and inst.get("display_name"):
+                        entry["institution"] = inst.get("display_name")
+                    if not entry["country_code"] and isinstance(inst, dict) and inst.get("country_code"):
+                        entry["country_code"] = inst.get("country_code")
+                    if not entry["orcid"] and orcid:
+                        entry["orcid"] = orcid
+                for ct in citing_titles:
+                    if ct and ct not in entry["citing_saved_titles"]:
+                        entry["citing_saved_titles"].append(ct)
+
+        return list(cited_authors.values())
+
     def fetch_by_journals(
         self,
         issns: list[str],

@@ -22,6 +22,9 @@ dependencies = [
 dev = [
     "pytest>=8.0",
 ]
+build = [
+    "pyinstaller>=6.0",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/paper_today"]

@@ -27,12 +27,18 @@
         <a href="/network" class="nav-tab {% if active_tab == 'network' %}active{% endif %}">
           Red
         </a>
+        <a href="/discover" class="nav-tab {% if active_tab == 'discover' %}active{% endif %}">
+          Descubrir
+        </a>
         <a href="/config" class="nav-tab {% if active_tab == 'config' %}active{% endif %}">
           Configuración
         </a>
       </nav>
 
       <div class="topbar-actions">
+        <button type="button" id="btn-open-guide" class="btn btn-secondary btn-sm" title="Ver guía rápida">
+          ? Guía
+        </button>
         <button type="button" id="btn-sync" class="btn btn-primary" data-days="180">
           <span class="sync-icon" aria-hidden="true">↻</span>
           <span class="sync-label">Actualizar</span>
@@ -53,16 +59,79 @@
         · <strong>{{ stats.abstract_pct }}%</strong> con abstract
         · <strong>{{ stats.multi_source }}</strong> fusionados multi-fuente
       </span>
-      <span>
+      <span class="footer-right">
         {% if last_sync %}
           Último sync: {{ last_sync.finished_at[:19].replace('T', ' ') }} UTC
           (+{{ last_sync.inserted_count }} nuevos, {{ last_sync.merged_count }} fusionados)
         {% else %}
           Sin sincronizaciones registradas todavía
         {% endif %}
+        <button type="button" id="btn-shutdown" class="btn btn-ghost btn-sm" title="Cerrar el servidor local de forma segura">
+          ⏻ Apagar
+        </button>
       </span>
     </div>
   </footer>
+
+  <div id="guide-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="guide-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="guide-title">Bienvenido a Paper Today · RMN</h2>
+        <button type="button" class="modal-close" data-guide-close aria-label="Cerrar guía">×</button>
+      </div>
+
+      <p class="guide-lead">
+        Una app local y gratuita para <strong>explorar y descubrir papers científicos</strong> antes de llegar tarde a ideas de otros grupos. Guarda solo metadata/abstracts públicos y enlaza siempre a la fuente oficial.
+      </p>
+
+      <div class="guide-section">
+        <h3>Cómo arrancar en 3 pasos</h3>
+        <ol class="guide-steps">
+          <li><strong>Configuración:</strong> sumá autores, revistas y reglas de palabras clave (español o inglés).</li>
+          <li><strong>↻ Actualizar:</strong> consultá OpenAlex, feeds RSS oficiales, Europe PMC y arXiv sin duplicados.</li>
+          <li><strong>Triage rápido:</strong> en el Muro marcá <strong>★ Guardar</strong> o <strong>✓ Descartar</strong> para evitar acumulación.</li>
+        </ol>
+      </div>
+
+      <div class="guide-section">
+        <h3>Qué hay en cada pestaña</h3>
+        <div class="guide-tabs-grid">
+          <div class="guide-tab-item">
+            <strong>Muro</strong>
+            <span class="small muted">Novedades sin revisar ordenadas por relevancia, explicando por qué apareció cada paper.</span>
+          </div>
+          <div class="guide-tab-item">
+            <strong>Guardados</strong>
+            <span class="small muted">Tu selección curada con carpetas/etiquetas de color (múltiples por paper) y notas breves.</span>
+          </div>
+          <div class="guide-tab-item">
+            <strong>Descartados</strong>
+            <span class="small muted">Papers ocultos del muro que podés restaurar cuando quieras.</span>
+          </div>
+          <div class="guide-tab-item">
+            <strong>Red</strong>
+            <span class="small muted">Mapa interactivo de burbujas de coautoría estilo Obsidian para explorar colaboraciones.</span>
+          </div>
+          <div class="guide-tab-item">
+            <strong>Descubrir</strong>
+            <span class="small muted">Recomendaciones explicables de nuevos autores y revistas (sin IA paga).</span>
+          </div>
+          <div class="guide-tab-item">
+            <strong>Configuración</strong>
+            <span class="small muted">Buscador de autores y revistas, feeds RSS y editor de reglas temáticas.</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <span class="small muted">Podés volver a abrir esto con el botón <strong>? Guía</strong> arriba.</span>
+        <div class="modal-footer-actions">
+          <a href="/config" class="btn btn-secondary btn-sm" data-guide-close>Ir a Configuración</a>
+          <button type="button" class="btn btn-primary btn-sm" data-guide-close>Entendido, empezar</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script src="/static/app.js"></script>
 </body>

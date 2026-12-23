@@ -39,21 +39,13 @@ OpenAlex mantiene sus datos abiertos y **100% gratis** (no pide tarjeta). Cada u
 **Pasos:**
 1. Entrá a https://openalex.org/signup y creá tu cuenta gratuita.
 2. Copiá tu key desde https://openalex.org/settings/api-key.
-3. En la carpeta del proyecto, creá tu archivo `.env` a partir de `.env.example`:
-   * En **PowerShell** (recomendado para que no quede como `.env.txt`):
-     ```powershell
-     Copy-Item .env.example .env
-     ```
-   * En **Linux / macOS**:
-     ```bash
-     cp .env.example .env
-     ```
-4. Abrí `.env` con cualquier editor de texto (ej. Bloc de notas o VS Code), pegá tu key y opcionalmente tu email:
+3. **Opción más fácil (recomendada):** abrí la app, andá a **Configuración → Conexión OpenAlex**, pegá tu key y tocá **Guardar conexión** (la app crea/actualiza `.env` por vos).
+4. **Opción manual:** copiá `.env.example` a `.env` (`Copy-Item .env.example .env` en PowerShell o `cp .env.example .env` en Linux/macOS) y completá:
    ```text
    OPENALEX_API_KEY=pega_tu_key_aca
    OPENALEX_EMAIL=tu-email@institucion.edu.ar
    ```
-5. Guardá el archivo. **No compartas ni subas `.env` a GitHub** (ya está protegido en `.gitignore`).
+5. **No compartas ni subas `.env` a GitHub** (ya está protegido en `.gitignore`).
 
 ### 4. Abrir la aplicación
 
@@ -72,7 +64,10 @@ Se abre automáticamente `http://127.0.0.1:8000` en tu navegador. La primera vez
 * **Guardados (`/saved`):** tu lista curada organizada en **carpetas / etiquetas con nombre y color** personalizables (cada paper puede tener múltiples tags a la vez). Podés crear/quitar carpetas, filtrar por carpeta o *Sin etiqueta*, y guardar notas breves.
 * **Descartados (`/dismissed`):** permite restaurar al muro cualquier paper descartado por error.
 * **Red (`/network`):** mapa interactivo de burbujas de coautoría (estilo Obsidian, `<canvas>` local sin librerías externas) para explorar con quién publica cada investigador, ver clústeres entre coautores, filtrar megapapers, ver papers compartidos y seguir autores en 1 clic. También accesible haciendo clic en cualquier autor con perfil en OpenAlex desde las tarjetas del Muro o desde Configuración.
-* **Configuración (`/config`):** buscador en vivo en OpenAlex para seguir nuevos autores (con filtro de rol: cualquier posición, último autor / PI, o 1er autor) y revistas (`RMN` o `General`), editor de URLs **RSS** oficiales por revista, y reglas de palabras clave bilingües. Cada cambio recalcula el ranking automáticamente.
+* **Descubrir (`/discover`):** motor determinístico de recomendaciones explicables (cero IA paga) de **autores** y **revistas**. Cruza coautoría, papers guardados, citas y keywords, y genera una oración explicativa factual por sugerencia (con institución/país y paper destacado) más botones `+ Seguir` y `Descartar`.
+* **Configuración (`/config`):** carga tu API key de OpenAlex sin editar archivos, **exportá/importá tu perfil en `.json`** para compartir autores, revistas (+ RSS), reglas y carpetas con colegas, buscá investigadores/revistas en vivo en OpenAlex, editá feeds RSS y reglas de palabras clave bilingües.
+* **Guía rápida (`? Guía`):** botón arriba a la derecha que resume en 1 pantalla cómo arrancar y qué hace cada pestaña.
+* **Apagar limpiamente (`⏻ Apagar`):** botón en el pie de página que cierra el servidor local y la terminal sin usar `Ctrl+C`. Además, si volvés a abrir `iniciar.bat` cuando la app ya está corriendo, abre una pestaña nueva sin error.
 
 ---
 
@@ -93,6 +88,10 @@ uv run python scripts/sync_hito1.py --rescore-only
 
 # Laboratorio diagnóstico de fuentes (Hito 0)
 uv run python scripts/lab_hito0.py
+
+# Compilar carpeta portable con .exe para Windows (sin requerir uv ni Python)
+uv sync --extra build
+uv run python scripts/build_exe.py
 ```
 
 ---
@@ -113,4 +112,5 @@ uv run python scripts/lab_hito0.py
 * **Hito 2 (listo):** Muro Web Local MVP (FastAPI + Jinja2 + CSS/JS local, detección guiada de `uv` y carpetas/tags con color en *Guardados*).
 * **Hito 3 (listo):** feeds RSS oficiales (*Articles in Press / ASAP*: ScienceDirect *JMR*/*SSNMR* y APS *PRB*) + **Europe PMC** gratuito (excelente cobertura de abstracts y preprints).
 * **Hito 3.5 (listo):** mapa interactivo de burbujas de coautoría estilo Obsidian (`/network`), con caché local en SQLite y filtro contra megapapers.
-* **Próximos hitos:** recomendador explicable de autores y revistas (pestaña *Descubrir*), y exportación/importación de perfiles `.json`.
+* **Hito 4 (listo):** motor de recomendaciones explicables (`RecommenderEngine`) y pestaña **Descubrir** (`/discover`) con sugerencias de autores y revistas sin IA paga.
+* **Hito 5 (listo):** arranque inteligente sin errores de puerto, botón **`⏻ Apagar`**, **guía rápida (`? Guía`)**, carga de API key desde `/config`, **exportar/importar perfiles `.json`**, deduplicación de ediciones gemelas, normalización `"The "` en revistas y empaquetador `.exe` portable (`scripts/build_exe.py`).

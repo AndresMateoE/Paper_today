@@ -178,3 +178,37 @@ class SavedTag:
     name: str
     color: str = "#1d4ed8"
 
+
+@dataclass(slots=True)
+class AuthorRecommendation:
+    """Sugerencia explicable de investigador generada por `RecommenderEngine`."""
+
+    key: str
+    display_name: str
+    openalex_id: str | None = None
+    orcid: str | None = None
+    institution: str | None = None
+    country_code: str | None = None
+    score: float = 0.0
+    explanation: str = ""
+    signals: list[str] = field(default_factory=list)
+    signature_paper_title: str | None = None
+    signature_paper_url: str | None = None
+    signature_paper_year: int | None = None
+    signature_paper_citations: int | None = None
+
+
+@dataclass(slots=True)
+class JournalRecommendation:
+    """Sugerencia explicable de revista científica generada por `RecommenderEngine`."""
+
+    key: str
+    name: str
+    issn: str | None = None
+    score: float = 0.0
+    explanation: str = ""
+    signals: list[str] = field(default_factory=list)
+    suggested_kind: str = "rmn"  # "rmn" | "general"
+    sample_authors: list[str] = field(default_factory=list)
+
+

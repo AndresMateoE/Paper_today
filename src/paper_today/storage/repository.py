@@ -163,6 +163,24 @@ CREATE TABLE IF NOT EXISTS author_network_cache (
     fetched_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS dismissed_recommendations (
+    kind TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    dismissed_at TEXT NOT NULL,
+    PRIMARY KEY (kind, item_key)
+);
+
+CREATE TABLE IF NOT EXISTS author_signature_cache (
+    author_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    year INTEGER,
+    journal TEXT,
+    url TEXT,
+    cited_by_count INTEGER NOT NULL DEFAULT 0,
+    fetched_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sync_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     started_at TEXT NOT NULL,
@@ -768,6 +786,118 @@ class PaperRepository:
                 (key, profile_json, json.dumps(works_payload, ensure_ascii=False), _utc_now_iso()),
             )
 
+    def list_all_cached_author_networks(self, max_age_days: int = 14) -> dict[str, list[Paper]]:
+        """Devuelve todas las redes de coautoría vigentes guardadas en SQLite."""
+        rows = self._conn.execute("SELECT author_id FROM author_network_cache").fetchall()
+        networks: dict[str, list[Paper]] = {}
+        for row in rows:
+            aid = str(row["author_id"])
+            cached = self.get_cached_author_network(aid, max_age_days=max_age_days)
+            if cached is not None:
+                _, works, _ = cached
+                networks[aid] = works
+        return networks
+
+    # ------------------------------------------------------------------
+    # Recomendaciones (descartes y papers representativos cacheados)
+    # ------------------------------------------------------------------
+
+    def dismiss_recommendation(self, kind: str, item_key: str, display_name: str = "") -> None:
+        if kind not in ("author", "journal"):
+            raise ValueError(f"Tipo de recomendación inválido: {kind}")
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO dismissed_recommendations (kind, item_key, display_name, dismissed_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(kind, item_key) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    dismissed_at = excluded.dismissed_at
+                """,
+                (kind, item_key.strip(), display_name.strip(), _utc_now_iso()),
+            )
+
+    def list_dismissed_recommendations(self, kind: str) -> set[str]:
+        rows = self._conn.execute(
+            "SELECT item_key FROM dismissed_recommendations WHERE kind = ?",
+            (kind,),
+        ).fetchall()
+        return {str(row["item_key"]) for row in rows}
+
+    def count_dismissed_recommendations(self) -> int:
+        return int(
+            self._conn.execute("SELECT COUNT(*) FROM dismissed_recommendations").fetchone()[0]
+        )
+
+    def clear_dismissed_recommendations(self) -> None:
+        with self._conn:
+            self._conn.execute("DELETE FROM dismissed_recommendations")
+
+    def get_author_signature_papers(
+        self, author_ids: list[str], max_age_days: int = 30
+    ) -> dict[str, dict[str, Any]]:
+        cleaned = list(dict.fromkeys(a.strip().upper() for a in author_ids if a and a.strip()))
+        if not cleaned:
+            return {}
+        placeholders = ",".join("?" for _ in cleaned)
+        rows = self._conn.execute(
+            f"SELECT * FROM author_signature_cache WHERE author_id IN ({placeholders})",
+            cleaned,
+        ).fetchall()
+        cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days) if max_age_days > 0 else None
+        result: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            if cutoff is not None:
+                try:
+                    dt = datetime.fromisoformat(str(row["fetched_at"]))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    if dt < cutoff:
+                        continue
+                except ValueError:
+                    continue
+            result[str(row["author_id"])] = {
+                "title": row["title"],
+                "year": row["year"],
+                "journal": row["journal"] or "",
+                "url": row["url"] or "",
+                "cited_by_count": int(row["cited_by_count"] or 0),
+            }
+        return result
+
+    def save_author_signature_papers(self, items: dict[str, dict[str, Any]]) -> None:
+        if not items:
+            return
+        now = _utc_now_iso()
+        with self._conn:
+            for author_id, info in items.items():
+                title = str(info.get("title") or "").strip()
+                if not title:
+                    continue
+                self._conn.execute(
+                    """
+                    INSERT INTO author_signature_cache
+                        (author_id, title, year, journal, url, cited_by_count, fetched_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(author_id) DO UPDATE SET
+                        title = excluded.title,
+                        year = excluded.year,
+                        journal = excluded.journal,
+                        url = excluded.url,
+                        cited_by_count = excluded.cited_by_count,
+                        fetched_at = excluded.fetched_at
+                    """,
+                    (
+                        author_id.strip().upper(),
+                        title,
+                        info.get("year"),
+                        info.get("journal") or "",
+                        info.get("url") or "",
+                        int(info.get("cited_by_count") or 0),
+                        now,
+                    ),
+                )
+
     def list_keyword_rules(self, enabled_only: bool = False) -> list[KeywordRule]:
         sql = "SELECT * FROM keyword_rules"
         if enabled_only:
@@ -1268,3 +1398,142 @@ class PaperRepository:
             "abstract_pct": abstract_pct,
             "multi_source": multi_source,
         }
+
+    # ------------------------------------------------------------------
+    # Exportar / Importar perfil compartible (.json, sin secretos ni papers)
+    # ------------------------------------------------------------------
+
+    def export_profile(self) -> dict[str, Any]:
+        authors = [
+            {
+                "display_name": a.display_name,
+                "openalex_id": a.openalex_id,
+                "orcid": a.orcid,
+                "institution": a.institution,
+                "country_code": a.country_code,
+                "role_filter": a.role_filter,
+                "enabled": a.enabled,
+            }
+            for a in self.list_followed_authors(enabled_only=False)
+        ]
+        journals = [
+            {
+                "name": j.name,
+                "issn": j.issn,
+                "openalex_id": j.openalex_id,
+                "kind": j.kind,
+                "rss_url": j.rss_url,
+                "enabled": j.enabled,
+            }
+            for j in self.list_followed_journals(enabled_only=False)
+        ]
+        rules = [
+            {
+                "name": r.name,
+                "terms": r.terms,
+                "require_any": r.require_any,
+                "exclude": r.exclude,
+                "weight": r.weight,
+                "enabled": r.enabled,
+            }
+            for r in self.list_keyword_rules(enabled_only=False)
+        ]
+        tags = [
+            {"name": t.name, "color": t.color}
+            for t in self.list_tags()
+        ]
+        return {
+            "schema_version": 1,
+            "exported_at": _utc_now_iso(),
+            "authors": authors,
+            "journals": journals,
+            "keyword_rules": rules,
+            "saved_tags": tags,
+        }
+
+    def import_profile(self, payload: dict[str, Any]) -> dict[str, int]:
+        if not isinstance(payload, dict):
+            raise ValueError("El archivo JSON debe contener un objeto de perfil.")
+
+        counts = {"authors": 0, "journals": 0, "rules": 0, "tags": 0}
+
+        for item in payload.get("authors") or []:
+            if not isinstance(item, dict) or not str(item.get("display_name") or "").strip():
+                continue
+            role = str(item.get("role_filter") or "any")
+            if role not in ("any", "last", "first"):
+                role = "any"
+            aid = self.add_followed_author(
+                FollowedAuthor(
+                    id=None,
+                    display_name=str(item["display_name"]).strip(),
+                    openalex_id=(str(item.get("openalex_id") or "").strip().upper() or None),
+                    orcid=(str(item.get("orcid") or "").strip() or None),
+                    institution=(str(item.get("institution") or "").strip() or None),
+                    country_code=(str(item.get("country_code") or "").strip().upper() or None),
+                    role_filter=role,
+                    enabled=bool(item.get("enabled", True)),
+                )
+            )
+            if item.get("enabled") is False:
+                with self._conn:
+                    self._conn.execute("UPDATE followed_authors SET enabled = 0 WHERE id = ?", (aid,))
+            counts["authors"] += 1
+
+        for item in payload.get("journals") or []:
+            if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+                continue
+            rss_raw = (str(item.get("rss_url") or "").strip() or None)
+            if rss_raw and not rss_raw.lower().startswith(("http://", "https://")):
+                rss_raw = None
+            jid = self.add_followed_journal(
+                FollowedJournal(
+                    id=None,
+                    name=str(item["name"]).strip(),
+                    issn=(str(item.get("issn") or "").strip() or None),
+                    openalex_id=(str(item.get("openalex_id") or "").strip() or None),
+                    kind="general" if str(item.get("kind")) == "general" else "rmn",
+                    rss_url=rss_raw,
+                    enabled=bool(item.get("enabled", True)),
+                )
+            )
+            if item.get("enabled") is False:
+                with self._conn:
+                    self._conn.execute("UPDATE followed_journals SET enabled = 0 WHERE id = ?", (jid,))
+            counts["journals"] += 1
+
+        for item in payload.get("keyword_rules") or []:
+            if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+                continue
+            terms = [str(t).strip() for t in (item.get("terms") or []) if str(t).strip()]
+            if not terms:
+                continue
+            rid = self.add_keyword_rule(
+                KeywordRule(
+                    id=None,
+                    name=str(item["name"]).strip(),
+                    terms=terms,
+                    require_any=[str(t).strip() for t in (item.get("require_any") or []) if str(t).strip()],
+                    exclude=[str(t).strip() for t in (item.get("exclude") or []) if str(t).strip()],
+                    weight=max(1.0, min(float(item.get("weight", 25.0)), 100.0)),
+                    enabled=bool(item.get("enabled", True)),
+                )
+            )
+            if item.get("enabled") is False:
+                with self._conn:
+                    self._conn.execute("UPDATE keyword_rules SET enabled = 0 WHERE id = ?", (rid,))
+            counts["rules"] += 1
+
+        for item in payload.get("saved_tags") or []:
+            if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+                continue
+            try:
+                self.add_tag(
+                    name=str(item["name"]).strip(),
+                    color=str(item.get("color") or "#1d4ed8"),
+                )
+                counts["tags"] += 1
+            except ValueError:
+                continue
+
+        return counts
