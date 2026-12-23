@@ -4,7 +4,7 @@ chcp 65001 >nul
 cd /d "%~dp0"
 
 echo ==============================================
-echo   Paper Today · RMN
+echo   Paper Today - RMN
 echo ==============================================
 echo.
 
@@ -55,12 +55,12 @@ if not defined UV_FOUND (
 if not exist ".env" (
     echo [Nota] Todavia no hay API key cargada.
     echo        Podes cargarla directo desde la pestana "Configuracion" en la app
-    echo        (o copiando .env.example a .env).
+    echo        o copiando .env.example a .env.
     echo.
 )
 
 echo Iniciando Paper Today en tu navegador...
-uv run python scripts/run_app.py
+uv run python scripts/run_app.py %*
 if errorlevel 1 (
     echo.
     echo [ERROR] La aplicacion se cerro con un error.

@@ -5,6 +5,8 @@ Características:
   abre una pestaña del navegador y sale con código 0 (cero errores de puerto ocupado).
 - Si el puerto está ocupado por otro programa, busca el siguiente puerto libre.
 - Registra el callback del botón `⏻ Apagar` de la web para cerrar limpiamente.
+- Cuando corre empaquetado como `.exe`, guarda errores inesperados en `paper_today_error.log`
+  y mantiene la ventana abierta para poder leer el mensaje.
 
 Uso:
     uv run python scripts/run_app.py
@@ -15,19 +17,32 @@ from __future__ import annotations
 
 import argparse
 import socket
+import sys
 import threading
+import traceback
 import webbrowser
 
 import httpx
 import uvicorn
 
+from paper_today.config import get_runtime_base_dir
 from paper_today.web import create_app
+
+
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
 
 
 def is_paper_today_running(host: str, port: int) -> bool:
     """Devuelve True si ya hay una instancia de Paper Today respondiendo en host:port."""
     try:
-        resp = httpx.get(f"http://{host}:{port}/api/health", timeout=1.0)
+        with httpx.Client(trust_env=False, timeout=0.8) as client:
+            resp = client.get(f"http://{host}:{port}/api/health")
         if resp.status_code != 200:
             return False
         data = resp.json()
@@ -40,8 +55,12 @@ def find_available_port(host: str, start_port: int, max_tries: int = 20) -> int:
     """Devuelve el primer puerto TCP libre a partir de `start_port`."""
     for offset in range(max_tries):
         candidate = start_port + offset
+        # En Windows NO usar SO_REUSEADDR porque oculta puertos ya ocupados por otros procesos
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.2)
+            if probe.connect_ex((host, candidate)) == 0:
+                continue
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 sock.bind((host, candidate))
                 return candidate
@@ -63,6 +82,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
+    _configure_stdio()
     args = parse_args()
     host = args.host
     port = args.port
@@ -78,7 +98,6 @@ def main() -> int:
     # 2. Si el puerto está ocupado por otro programa, buscar el siguiente libre
     free_port = find_available_port(host, port)
     if free_port != port:
-        # Verificar si Paper Today estuviera en algún puerto vecino? Solo avisamos del cambio
         print(f"El puerto {port} estaba ocupado por otro programa. Usando puerto libre {free_port}.")
     url = f"http://{host}:{free_port}"
 
@@ -90,7 +109,10 @@ def main() -> int:
             srv.should_exit = True
 
     app = create_app(shutdown_callback=_shutdown)
-    uv_config = uvicorn.Config(app, host=host, port=free_port, log_level="info")
+    uv_kwargs = {"host": host, "port": free_port, "log_level": "info"}
+    if sys.stdout is None:
+        uv_kwargs["log_config"] = None
+    uv_config = uvicorn.Config(app, **uv_kwargs)
     server = uvicorn.Server(uv_config)
     server_holder["server"] = server
 
@@ -105,4 +127,24 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except SystemExit:
+        raise
+    except Exception:
+        tb = traceback.format_exc()
+        log_path = get_runtime_base_dir() / "paper_today_error.log"
+        try:
+            log_path.write_text(tb, encoding="utf-8")
+        except OSError:
+            pass
+        if sys.stderr is not None:
+            print("\n[ERROR] No se pudo iniciar Paper Today:\n", file=sys.stderr)
+            print(tb, file=sys.stderr)
+            print(f"Detalle guardado en: {log_path}", file=sys.stderr)
+        if getattr(sys, "frozen", False) and sys.stdin is not None:
+            try:
+                input("\nPresiona Enter para cerrar...")
+            except (EOFError, OSError):
+                pass
+        raise SystemExit(1)

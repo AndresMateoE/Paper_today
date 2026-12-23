@@ -6,6 +6,7 @@ __pycache__/
 .ruff_cache/
 dist/
 build/
+*.spec
 *.egg-info/
 
 # Secretos y configuración local (NUNCA subir .env a GitHub)

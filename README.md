@@ -88,11 +88,51 @@ uv run python scripts/sync_hito1.py --rescore-only
 
 # Laboratorio diagnóstico de fuentes (Hito 0)
 uv run python scripts/lab_hito0.py
-
-# Compilar carpeta portable con .exe para Windows (sin requerir uv ni Python)
-uv sync --extra build
-uv run python scripts/build_exe.py
 ```
+
+---
+
+## Crear versión portable (`.exe` para Windows)
+
+Si querés compartir *Paper Today* con colegas **sin que tengan que instalar `uv` ni Python**, podés empaquetarlo como una carpeta portable con `PaperToday.exe` (usando PyInstaller):
+
+### 1. Generar el `.exe` (solo en tu PC de desarrollo)
+
+Abrí una terminal dentro de `Paper_today` y corré estos dos comandos:
+
+```powershell
+# Instala PyInstaller (solo la primera vez; --all-extras evita bloqueos en OneDrive)
+uv sync --all-extras
+
+# Compila preservando/copiando tu base actual data/papers.db (no copia .env por seguridad)
+uv run python scripts/build_exe.py
+
+# Opcional: copiar también tu .env (solo para uso personal, NO compartir ese .zip)
+uv run python scripts/build_exe.py --include-env
+
+# Opcional: generar una carpeta limpia SIN data/ ni .env para compartir con colegas
+uv run python scripts/build_exe.py --for-sharing
+```
+
+### 2. Qué se genera y cómo compartirlo
+
+* El script crea la carpeta **`dist/PaperToday/`** con `PaperToday.exe`, `.env.example` y `README.md`.
+* Por defecto **conserva** tu `dist/PaperToday/data/papers.db` si ya existía (o copia tu `data/papers.db` actual usando backup seguro de SQLite), y **no** copia tu `.env` salvo que uses `--include-env`.
+* Para compartir con colegas, compilá con **`--for-sharing`**, comprimí `dist/PaperToday/` en un `.zip` y pasáselo directamente (va sin tus papers ni tu API key).
+* *Nota:* usamos el modo carpeta (`--onedir`) en vez de un único archivo porque arranca mucho más rápido (~1 s) y genera menos falsos positivos en antivirus.
+
+### 3. Cómo lo usa un colega
+
+1. Descomprime el `.zip` en cualquier carpeta (por ejemplo `Documentos\PaperToday\`).
+2. Hace doble clic en **`PaperToday.exe`** *(la primera vez Windows puede mostrar el cartel azul de SmartScreen por no estar firmado comercialmente: tocar **Más información → Ejecutar de todas formas**)*.
+3. Se abre automáticamente `http://127.0.0.1:8000` en su navegador junto con la **Guía rápida**.
+4. Va a **Configuración → Conexión OpenAlex** y pega su API key gratuita (sin editar archivos a mano).
+5. *(Opcional)* En **Configuración → Compartir perfil**, importa tu archivo `.json` con autores, revistas (+ RSS), reglas y carpetas de RMN.
+6. Para cerrar limpio, toca **`⏻ Apagar`** abajo a la derecha.
+
+### 4. Cómo actualizar sin perder datos
+
+Tanto la base de datos (**`data/papers.db`**) como la configuración (**`.env`**) se guardan **afuera del ejecutable**, dentro de la misma carpeta. Al pasar una versión nueva, solo hay que reemplazar los archivos del programa conservando `data/` y `.env`.
 
 ---
 
