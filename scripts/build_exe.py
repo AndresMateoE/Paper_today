@@ -16,6 +16,7 @@ La base `data/papers.db` y `.env` siempre quedan afuera del binario para no perd
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import os
 import shutil
 import sqlite3
@@ -31,7 +32,7 @@ def copy_sqlite_safely(src_db: Path, dst_db: Path) -> None:
     dst_db.parent.mkdir(parents=True, exist_ok=True)
     if dst_db.exists():
         dst_db.unlink()
-    with sqlite3.connect(str(src_db)) as src_conn, sqlite3.connect(str(dst_db)) as dst_conn:
+    with closing(sqlite3.connect(str(src_db))) as src_conn, closing(sqlite3.connect(str(dst_db))) as dst_conn:
         src_conn.backup(dst_conn)
 
 

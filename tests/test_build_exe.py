@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import importlib.util
 import sqlite3
 from pathlib import Path
@@ -20,7 +21,7 @@ def _create_sample_wal_db(db_path: Path, marker: str) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     if db_path.exists():
         db_path.unlink()
-    with sqlite3.connect(str(db_path)) as conn:
+    with closing(sqlite3.connect(str(db_path))) as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT)")
         conn.execute("INSERT INTO items (val) VALUES (?)", (marker,))
@@ -28,7 +29,7 @@ def _create_sample_wal_db(db_path: Path, marker: str) -> None:
 
 
 def _read_markers(db_path: Path) -> list[str]:
-    with sqlite3.connect(str(db_path)) as conn:
+    with closing(sqlite3.connect(str(db_path))) as conn:
         return [row[0] for row in conn.execute("SELECT val FROM items ORDER BY id").fetchall()]
 
 
