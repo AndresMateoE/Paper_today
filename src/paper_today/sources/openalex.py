@@ -214,6 +214,51 @@ class OpenAlexSource(SourceAdapter):
         )
         return [self._parse_work(raw) for raw in data.get("results", [])]
 
+    def get_author_profile(self, author_id: str) -> AuthorProfile | None:
+        """Obtiene un perfil puntual por ID de OpenAlex (operación gratuita: 0 créditos)."""
+        short_id = (_short_openalex_id(author_id) or "").strip()
+        if not short_id:
+            return None
+        try:
+            raw = self._get_json(f"/authors/{short_id}", params={})
+        except SourceError as exc:
+            if "HTTP 404" in str(exc):
+                return None
+            raise
+
+        institutions = raw.get("last_known_institutions") or []
+        inst = institutions[0] if institutions else None
+        if inst is None and isinstance(raw.get("last_known_institution"), dict):
+            inst = raw["last_known_institution"]
+
+        orcid_raw = raw.get("orcid")
+        orcid = orcid_raw.rstrip("/").split("/")[-1] if orcid_raw else None
+        return AuthorProfile(
+            openalex_id=_short_openalex_id(raw.get("id")) or short_id,
+            display_name=raw.get("display_name") or "Sin nombre",
+            orcid=orcid,
+            institution=inst.get("display_name") if isinstance(inst, dict) else None,
+            country_code=inst.get("country_code") if isinstance(inst, dict) else None,
+            works_count=int(raw.get("works_count") or 0),
+            cited_by_count=int(raw.get("cited_by_count") or 0),
+        )
+
+    def fetch_author_works_for_network(self, author_id: str, limit: int = 100) -> list[Paper]:
+        """Trae hasta 100 papers livianos de un autor en 1 llamada para armar su red de coautoría."""
+        short_id = (_short_openalex_id(author_id) or "").strip()
+        if not short_id:
+            return []
+        data = self._get_json(
+            "/works",
+            params={
+                "filter": f"authorships.author.id:{short_id}",
+                "sort": "publication_date:desc",
+                "per-page": min(max(limit, 1), 100),
+                "select": "id,doi,title,publication_date,cited_by_count,primary_location,authorships,type,ids",
+            },
+        )
+        return [self._parse_work(raw) for raw in data.get("results", [])]
+
     def fetch_by_journals(
         self,
         issns: list[str],

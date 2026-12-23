@@ -1,4 +1,4 @@
-"""Servicio de sincronización multi-fuente (OpenAlex + arXiv -> SQLite)."""
+"""Servicio de sincronización multi-fuente (OpenAlex + RSS + Europe PMC + arXiv -> SQLite)."""
 
 from __future__ import annotations
 
@@ -40,6 +40,18 @@ class ArxivLike(Protocol):
     ) -> list[Paper]: ...
 
 
+class RssLike(Protocol):
+    def fetch_feed(
+        self, feed_url: str, journal_name: str | None = None, limit: int = 40
+    ) -> list[Paper]: ...
+
+
+class EuropePmcLike(Protocol):
+    def fetch_by_keywords(
+        self, query: str, days_back: int = 180, limit: int = 25
+    ) -> list[Paper]: ...
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -51,7 +63,6 @@ def _build_openalex_keyword_query(rules: list[KeywordRule]) -> str:
     for rule in rules:
         if not rule.enabled:
             continue
-        # Tomamos hasta 3 términos representativos por regla para mantener la query limpia
         for term in rule.terms[:3]:
             cleaned = term.strip()
             key = cleaned.lower()
@@ -71,11 +82,9 @@ def _build_arxiv_keyword_query(rules: list[KeywordRule]) -> str:
     for rule in rules:
         if not rule.enabled:
             continue
-        # Usar el primer término representativo (usualmente el más estándar en inglés)
         for term in rule.terms[:2]:
             cleaned = term.strip()
             low = cleaned.lower()
-            # Evitar variantes con caracteres no ASCII o duplicados largos en arXiv
             if not cleaned or not cleaned.isascii() or low in seen:
                 continue
             if len(core_terms) >= 6:
@@ -90,6 +99,31 @@ def _build_arxiv_keyword_query(rules: list[KeywordRule]) -> str:
     return f'({joined}) AND (all:NMR OR all:"magnetic resonance")'
 
 
+def _build_europepmc_keyword_query(rules: list[KeywordRule]) -> str:
+    """Construye una consulta precisa sobre título y abstract para Europe PMC."""
+    clauses: list[str] = []
+    seen: set[str] = set()
+    for rule in rules:
+        if not rule.enabled:
+            continue
+        for term in rule.terms[:2]:
+            cleaned = term.strip()
+            low = cleaned.lower()
+            if not cleaned or not cleaned.isascii() or low in seen:
+                continue
+            if len(clauses) >= 6:
+                break
+            seen.add(low)
+            quoted = f'"{cleaned}"' if " " in cleaned else cleaned
+            clauses.append(f"TITLE:{quoted} OR ABSTRACT:{quoted}")
+        if len(clauses) >= 6:
+            break
+    if not clauses:
+        return ""
+    joined = " OR ".join(clauses)
+    return f'({joined}) AND (TITLE:NMR OR ABSTRACT:NMR OR TITLE:"magnetic resonance" OR ABSTRACT:"magnetic resonance")'
+
+
 class SyncService:
     """Orquesta la ingesta multi-fuente, deduplicación, fusión y scoring explicable."""
 
@@ -98,10 +132,14 @@ class SyncService:
         repo: PaperRepository,
         openalex: OpenAlexLike | None = None,
         arxiv: ArxivLike | None = None,
+        rss: RssLike | None = None,
+        europepmc: EuropePmcLike | None = None,
     ) -> None:
         self.repo = repo
         self.openalex = openalex
         self.arxiv = arxiv
+        self.rss = rss
+        self.europepmc = europepmc
 
     def build_engine(self) -> RelevanceEngine:
         return RelevanceEngine(
@@ -129,6 +167,7 @@ class SyncService:
         authors = self.repo.list_followed_authors(enabled_only=True)
         journals = self.repo.list_followed_journals(enabled_only=True)
         rules = self.repo.list_keyword_rules(enabled_only=True)
+        engine = self.build_engine()
 
         # 1. OpenAlex (consultas batcheadas para cuidar el cupo gratuito diario)
         if self.openalex is not None:
@@ -190,7 +229,45 @@ class SyncService:
 
             fetched_by_source["openalex"] = oa_total
 
-        # 2. arXiv (preprints)
+        # 2. Feeds RSS oficiales (*Articles in Press / ASAP*)
+        if self.rss is not None:
+            rss_kept = 0
+            for journal in journals:
+                if not journal.rss_url:
+                    continue
+                try:
+                    batch = self.rss.fetch_feed(
+                        feed_url=journal.rss_url,
+                        journal_name=journal.name,
+                        limit=40,
+                    )
+                    if journal.kind == "general":
+                        # Pre-filtrar revistas generales para no inundar SQLite con papers fuera de RMN
+                        batch = [p for p in batch if engine.evaluate(p).score > 0]
+                    collected.extend(batch)
+                    rss_kept += len(batch)
+                except SourceError as exc:
+                    errors.append(f"RSS {journal.name}: {exc}")
+            fetched_by_source["rss"] = rss_kept
+
+        # 3. Europe PMC (revistas y preprints con excelente cobertura de abstracts)
+        if self.europepmc is not None:
+            epmc_query = _build_europepmc_keyword_query(rules)
+            epmc_total = 0
+            if epmc_query:
+                try:
+                    batch = self.europepmc.fetch_by_keywords(
+                        query=epmc_query,
+                        days_back=days_back,
+                        limit=25,
+                    )
+                    collected.extend(batch)
+                    epmc_total = len(batch)
+                except SourceError as exc:
+                    errors.append(f"Europe PMC: {exc}")
+            fetched_by_source["europepmc"] = epmc_total
+
+        # 4. arXiv (preprints)
         if self.arxiv is not None:
             arxiv_query = _build_arxiv_keyword_query(rules)
             arxiv_total = 0
@@ -207,8 +284,7 @@ class SyncService:
                     errors.append(f"arXiv preprints: {exc}")
             fetched_by_source["arxiv"] = arxiv_total
 
-        # 3. Deduplicación, fusión y evaluación sobre la versión ya fusionada
-        engine = self.build_engine()
+        # 5. Deduplicación, fusión y evaluación sobre la versión ya fusionada
         inserted = 0
         merged = 0
         skipped = 0

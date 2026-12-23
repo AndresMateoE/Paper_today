@@ -34,13 +34,38 @@ class AppConfig:
         )
 
 
-# Revistas de prueba (nombre, ISSN-L y tipo: "rmn" especializada o "general")
-DEFAULT_TEST_JOURNALS: list[dict[str, str]] = [
-    {"name": "Journal of Magnetic Resonance", "issn": "1090-7807", "kind": "rmn"},
-    {"name": "Solid State Nuclear Magnetic Resonance", "issn": "0926-2040", "kind": "rmn"},
-    {"name": "Physical Review B", "issn": "2469-9950", "kind": "general"},
-    {"name": "Journal of Chemical Physics", "issn": "0021-9606", "kind": "general"},
-    {"name": "Journal of the American Chemical Society", "issn": "0002-7863", "kind": "general"},
+# Revistas de prueba (nombre, ISSN-L, tipo: "rmn" especializada o "general" y RSS oficial verificado)
+DEFAULT_TEST_JOURNALS: list[dict[str, str | None]] = [
+    {
+        "name": "Journal of Magnetic Resonance",
+        "issn": "1090-7807",
+        "kind": "rmn",
+        "rss_url": "https://rss.sciencedirect.com/publication/science/10907807",
+    },
+    {
+        "name": "Solid State Nuclear Magnetic Resonance",
+        "issn": "0926-2040",
+        "kind": "rmn",
+        "rss_url": "https://rss.sciencedirect.com/publication/science/09262040",
+    },
+    {
+        "name": "Physical Review B",
+        "issn": "2469-9950",
+        "kind": "general",
+        "rss_url": "https://feeds.aps.org/rss/recent/prb.xml",
+    },
+    {
+        "name": "Journal of Chemical Physics",
+        "issn": "0021-9606",
+        "kind": "general",
+        "rss_url": None,
+    },
+    {
+        "name": "Journal of the American Chemical Society",
+        "issn": "0002-7863",
+        "kind": "general",
+        "rss_url": None,
+    },
 ]
 
 # Autores de prueba (nombres simples para Hito 0)

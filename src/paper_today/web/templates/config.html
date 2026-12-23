@@ -50,6 +50,9 @@
             </div>
           </div>
           <div class="item-controls">
+            {% if author.openalex_id %}
+              <a href="/network?author_id={{ author.openalex_id }}" class="btn btn-ghost btn-sm" title="Ver mapa de coautores">Red</a>
+            {% endif %}
             <form method="post" action="/config/authors/{{ author.id }}/role" class="inline-form">
               <select name="role_filter" class="select select-sm" onchange="this.form.submit()" aria-label="Rol del autor">
                 <option value="any" {% if author.role_filter == 'any' %}selected{% endif %}>Cualquier pos.</option>
@@ -94,9 +97,25 @@
             <span class="badge {% if journal.kind == 'rmn' %}badge-journal{% else %}badge-source{% endif %}">
               {{ 'RMN' if journal.kind == 'rmn' else 'General' }}
             </span>
+            {% if journal.rss_url %}
+              <span class="badge badge-preprint" title="{{ journal.rss_url }}">RSS</span>
+            {% endif %}
             <div class="small muted">
               {% if journal.issn %}ISSN: <code>{{ journal.issn }}</code>{% else %}Sin ISSN{% endif %}
             </div>
+            <details class="rss-details">
+              <summary class="small">{% if journal.rss_url %}Editar feed RSS{% else %}+ Agregar feed RSS{% endif %}</summary>
+              <form method="post" action="/config/journals/{{ journal.id }}/rss" class="rss-form">
+                <input
+                  type="url"
+                  name="rss_url"
+                  value="{{ journal.rss_url or '' }}"
+                  class="input input-sm"
+                  placeholder="https://... (dejar vacío para quitar)"
+                >
+                <button type="submit" class="btn btn-secondary btn-sm">Guardar RSS</button>
+              </form>
+            </details>
           </div>
           <div class="item-controls">
             <form method="post" action="/config/journals/{{ journal.id }}/toggle" class="inline-form">

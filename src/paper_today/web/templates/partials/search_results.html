@@ -13,15 +13,19 @@
               · {{ author.works_count }} papers · {{ author.cited_by_count }} citas
             </div>
           </div>
-          <form method="post" action="/config/authors" class="inline-form">
-            <input type="hidden" name="display_name" value="{{ author.display_name }}">
-            <input type="hidden" name="openalex_id" value="{{ author.openalex_id }}">
-            <input type="hidden" name="orcid" value="{{ author.orcid or '' }}">
-            <input type="hidden" name="institution" value="{{ author.institution or '' }}">
-            <input type="hidden" name="country_code" value="{{ author.country_code or '' }}">
-            <input type="hidden" name="role_filter" value="any">
-            <button type="submit" class="btn btn-save btn-sm">+ Seguir</button>
-          </form>
+          {% if mode == 'network' and author.openalex_id %}
+            <a href="/network?author_id={{ author.openalex_id }}" class="btn btn-primary btn-sm">Ver red</a>
+          {% else %}
+            <form method="post" action="/config/authors" class="inline-form">
+              <input type="hidden" name="display_name" value="{{ author.display_name }}">
+              <input type="hidden" name="openalex_id" value="{{ author.openalex_id }}">
+              <input type="hidden" name="orcid" value="{{ author.orcid or '' }}">
+              <input type="hidden" name="institution" value="{{ author.institution or '' }}">
+              <input type="hidden" name="country_code" value="{{ author.country_code or '' }}">
+              <input type="hidden" name="role_filter" value="any">
+              <button type="submit" class="btn btn-save btn-sm">+ Seguir</button>
+            </form>
+          {% endif %}
         </div>
       {% endfor %}
     {% else %}

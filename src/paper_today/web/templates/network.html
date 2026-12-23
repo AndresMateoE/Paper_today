@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}Mapa de coautoría · Paper Today{% endblock %}
+
+{% block content %}
+<section class="page-header">
+  <div>
+    <h1>Red de coautoría</h1>
+    <p class="page-subtitle">
+      Explorá con quién publica cada investigador (estilo Obsidian). Pasá el mouse para resaltar conexiones, arrastrá burbujas o hacé clic para ver papers compartidos.
+    </p>
+  </div>
+  <span class="badge {% if has_openalex_key %}badge-journal{% else %}badge-preprint{% endif %}">
+    {% if has_openalex_key %}API key OpenAlex activa{% else %}Sin API key OpenAlex{% endif %}
+  </span>
+</section>
+
+<section class="network-toolbar">
+  <div class="author-chips">
+    <span class="small muted">Seguidos:</span>
+    {% for author in followed_authors %}
+      <a
+        href="/network?author_id={{ author.openalex_id }}"
+        class="author-chip {% if initial_author_id == author.openalex_id %}active{% endif %}"
+      >{{ author.display_name }}</a>
+    {% else %}
+      <span class="small muted">Buscá un investigador abajo para empezar.</span>
+    {% endfor %}
+  </div>
+
+  <form class="search-box" data-search-url="/api/search/authors?mode=network" data-target="network-search-results">
+    <input type="search" name="q" class="input" placeholder="Buscar cualquier investigador en OpenAlex para ver su red…">
+    <button type="submit" class="btn btn-secondary">Buscar</button>
+  </form>
+  <div id="network-search-results" class="search-results"></div>
+
+  <div class="network-controls">
+    <label class="control-item">
+      <span class="small muted">Mín. papers juntos</span>
+      <select id="ctrl-min-shared" class="select select-sm">
+        <option value="1">1+</option>
+        <option value="2" selected>2+</option>
+        <option value="3">3+</option>
+        <option value="5">5+</option>
+      </select>
+    </label>
+    <label class="control-item">
+      <span class="small muted">Máx. burbujas</span>
+      <select id="ctrl-max-coauthors" class="select select-sm">
+        <option value="15">15</option>
+        <option value="25" selected>25</option>
+        <option value="35">35</option>
+        <option value="50">50</option>
+      </select>
+    </label>
+    <label class="control-item">
+      <span class="small muted">Ignorar papers &gt; N autores</span>
+      <select id="ctrl-max-authors-paper" class="select select-sm">
+        <option value="15">15</option>
+        <option value="20" selected>20</option>
+        <option value="30">30</option>
+        <option value="50">50</option>
+      </select>
+    </label>
+    <button type="button" id="btn-network-refresh" class="btn btn-secondary btn-sm">↻ Refrescar OpenAlex</button>
+    <span id="network-stats" class="small muted control-stats"></span>
+  </div>
+</section>
+
+<section class="network-layout" id="network-app" data-initial-author="{{ initial_author_id }}">
+  <div class="network-stage">
+    <div id="network-status" class="network-overlay hidden"></div>
+    <canvas id="network-canvas"></canvas>
+    <div class="network-zoom-controls">
+      <button type="button" id="btn-zoom-in" class="zoom-btn" title="Acercar">+</button>
+      <button type="button" id="btn-zoom-out" class="zoom-btn" title="Alejar">−</button>
+      <button type="button" id="btn-zoom-reset" class="zoom-btn" title="Centrar vista">⌖</button>
+    </div>
+    <div class="network-legend" id="network-legend"></div>
+  </div>
+
+  <aside class="network-inspector" id="network-inspector">
+    <p class="small muted">Seleccioná una burbuja del mapa para ver sus detalles, sus papers compartidos o explorar su propia red.</p>
+  </aside>
+</section>
+
+<script src="/static/network.js"></script>
+{% endblock %}

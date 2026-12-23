@@ -48,7 +48,11 @@
     <span class="meta-authors">
       {% if p.authors %}
         {% for author in p.authors[:5] %}
-          <span class="{% if author.position == 'last' and p.authors|length > 1 %}author-pi{% endif %}">{{ author.name }}</span>{% if not loop.last %}, {% endif %}
+          {% if author.openalex_id %}
+            <a href="/network?author_id={{ author.openalex_id }}" class="author-link {% if author.position == 'last' and p.authors|length > 1 %}author-pi{% endif %}" title="Ver mapa de coautores de {{ author.name }}">{{ author.name }}</a>{% if not loop.last %}, {% endif %}
+          {% else %}
+            <span class="{% if author.position == 'last' and p.authors|length > 1 %}author-pi{% endif %}">{{ author.name }}</span>{% if not loop.last %}, {% endif %}
+          {% endif %}
         {% endfor %}
         {% if p.authors|length > 5 %}
           <span class="muted">… (+{{ p.authors|length - 5 }} más, último: <strong class="author-pi">{{ p.last_author }}</strong>)</span>

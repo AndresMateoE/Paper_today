@@ -185,7 +185,7 @@
       syncBtn.disabled = true;
       if (icon) icon.classList.add("spinning");
       if (label) label.textContent = "Actualizando…";
-      showToast("Consultando OpenAlex y arXiv…", "ok");
+      showToast("Consultando OpenAlex, RSS, Europe PMC y arXiv…", "ok");
 
       try {
         const resp = await fetch(`/api/sync?days_back=${encodeURIComponent(days)}`, {

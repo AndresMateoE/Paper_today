@@ -1,7 +1,7 @@
 # Paper Today · RMN
 
 Buscador y muro científico local orientado a investigación en **Resonancia Magnética Nuclear (RMN)**.
-Combina **OpenAlex** y **arXiv**, elimina duplicados entre fuentes, explica por qué aparece cada paper y corre 100% en tu PC **sin APIs pagas**.
+Combina **OpenAlex**, **feeds RSS oficiales (*Articles in Press*)**, **Europe PMC** y **arXiv**, elimina duplicados entre fuentes, explica por qué aparece cada paper y corre 100% en tu PC **sin APIs pagas**.
 
 > **Respeta copyright:** almacena metadata, enlaces oficiales y abstracts públicos disponibles (cuando la editorial no libera abstract, redirige al DOI oficial).
 
@@ -71,7 +71,8 @@ Se abre automáticamente `http://127.0.0.1:8000` en tu navegador. La primera vez
 * **Muro (`/`):** papers sin revisar ordenados por relevancia explicable (autores seguidos `+100`, revistas RMN `+25`, reglas temáticas bilingües y bonus por revista general). Podés filtrar por texto, fechas, solo autores seguidos o preprints, y hacer triage en 1 clic (**★ Guardar** / **✓ Descartar**).
 * **Guardados (`/saved`):** tu lista curada organizada en **carpetas / etiquetas con nombre y color** personalizables (cada paper puede tener múltiples tags a la vez). Podés crear/quitar carpetas, filtrar por carpeta o *Sin etiqueta*, y guardar notas breves.
 * **Descartados (`/dismissed`):** permite restaurar al muro cualquier paper descartado por error.
-* **Configuración (`/config`):** buscador en vivo en OpenAlex para seguir nuevos autores (con filtro de rol: cualquier posición, último autor / PI, o 1er autor) y revistas (`RMN` o `General`), además de reglas de palabras clave bilingües. Cada cambio recalcula el ranking automáticamente.
+* **Red (`/network`):** mapa interactivo de burbujas de coautoría (estilo Obsidian, `<canvas>` local sin librerías externas) para explorar con quién publica cada investigador, ver clústeres entre coautores, filtrar megapapers, ver papers compartidos y seguir autores en 1 clic. También accesible haciendo clic en cualquier autor con perfil en OpenAlex desde las tarjetas del Muro o desde Configuración.
+* **Configuración (`/config`):** buscador en vivo en OpenAlex para seguir nuevos autores (con filtro de rol: cualquier posición, último autor / PI, o 1er autor) y revistas (`RMN` o `General`), editor de URLs **RSS** oficiales por revista, y reglas de palabras clave bilingües. Cada cambio recalcula el ranking automáticamente.
 
 ---
 
@@ -109,5 +110,7 @@ uv run python scripts/lab_hito0.py
 
 * **Hito 0 (listo):** adaptadores de OpenAlex y arXiv + laboratorio diagnóstico.
 * **Hito 1 (listo):** SQLite local (`data/papers.db`), deduplicación/fusión multi-fuente y `RelevanceEngine` explicable.
-* **Hito 2 (listo):** Muro Web Local MVP (FastAPI + Jinja2 + CSS/JS local).
-* **Próximos hitos:** feeds RSS (*Articles in Press / ASAP*), recomendador explicable de autores y revistas (pestaña *Descubrir*), y exportación/importación de perfiles `.json`.
+* **Hito 2 (listo):** Muro Web Local MVP (FastAPI + Jinja2 + CSS/JS local, detección guiada de `uv` y carpetas/tags con color en *Guardados*).
+* **Hito 3 (listo):** feeds RSS oficiales (*Articles in Press / ASAP*: ScienceDirect *JMR*/*SSNMR* y APS *PRB*) + **Europe PMC** gratuito (excelente cobertura de abstracts y preprints).
+* **Hito 3.5 (listo):** mapa interactivo de burbujas de coautoría estilo Obsidian (`/network`), con caché local en SQLite y filtro contra megapapers.
+* **Próximos hitos:** recomendador explicable de autores y revistas (pestaña *Descubrir*), y exportación/importación de perfiles `.json`.

@@ -18,7 +18,7 @@ from rich.table import Table
 
 from paper_today.config import AppConfig
 from paper_today.services import SyncService
-from paper_today.sources import ArxivSource, OpenAlexSource
+from paper_today.sources import ArxivSource, EuropePmcSource, OpenAlexSource, RssSource
 from paper_today.storage import PaperRepository
 
 
@@ -83,8 +83,19 @@ def main() -> int:
             updated = service.recalculate_all_scores()
             console.print(f"\n[green]Recálculo offline completado:[/green] {updated} papers re-evaluados.\n")
         else:
-            with OpenAlexSource(config) as openalex, ArxivSource(config) as arxiv:
-                service = SyncService(repo=repo, openalex=openalex, arxiv=arxiv)
+            with (
+                OpenAlexSource(config) as openalex,
+                ArxivSource(config) as arxiv,
+                RssSource(config) as rss,
+                EuropePmcSource(config) as europepmc,
+            ):
+                service = SyncService(
+                    repo=repo,
+                    openalex=openalex,
+                    arxiv=arxiv,
+                    rss=rss,
+                    europepmc=europepmc,
+                )
                 report = service.run_sync(days_back=args.days)
 
             console.print()

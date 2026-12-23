@@ -25,6 +25,7 @@ from paper_today.engine.dedup import (
     normalize_title,
 )
 from paper_today.models import (
+    AuthorProfile,
     AuthorRef,
     EvaluationResult,
     FollowedAuthor,
@@ -155,6 +156,13 @@ CREATE TABLE IF NOT EXISTS saved_tags (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS author_network_cache (
+    author_id TEXT PRIMARY KEY,
+    profile_json TEXT,
+    works_json TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sync_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     started_at TEXT NOT NULL,
@@ -223,11 +231,27 @@ class PaperRepository:
                 self.add_followed_journal(
                     FollowedJournal(
                         id=None,
-                        name=item["name"],
+                        name=str(item["name"]),
                         issn=item.get("issn"),
-                        kind=item.get("kind", "rmn"),
+                        kind=str(item.get("kind") or "rmn"),
+                        rss_url=item.get("rss_url"),
                     )
                 )
+        else:
+            # Migración suave Hito 3: completar rss_url por defecto solo si la revista aún no tiene uno
+            for item in DEFAULT_TEST_JOURNALS:
+                default_rss = item.get("rss_url")
+                if not default_rss:
+                    continue
+                with self._conn:
+                    self._conn.execute(
+                        """
+                        UPDATE followed_journals
+                        SET rss_url = ?
+                        WHERE LOWER(name) = LOWER(?) AND (rss_url IS NULL OR TRIM(rss_url) = '')
+                        """,
+                        (default_rss, str(item["name"])),
+                    )
 
         rules_count = self._conn.execute("SELECT COUNT(*) FROM keyword_rules").fetchone()[0]
         if rules_count == 0:
@@ -376,10 +400,16 @@ class PaperRepository:
                     """
                     UPDATE followed_journals
                     SET issn = COALESCE(?, issn), openalex_id = COALESCE(?, openalex_id),
-                        kind = ?, enabled = 1
+                        kind = ?, rss_url = COALESCE(?, rss_url), enabled = 1
                     WHERE id = ?
                     """,
-                    (journal.issn or None, journal.openalex_id or None, kind, int(existing["id"])),
+                    (
+                        journal.issn or None,
+                        journal.openalex_id or None,
+                        kind,
+                        journal.rss_url or None,
+                        int(existing["id"]),
+                    ),
                 )
             return int(existing["id"])
         with self._conn:
@@ -409,6 +439,16 @@ class PaperRepository:
     def delete_followed_journal(self, journal_id: int) -> None:
         with self._conn:
             self._conn.execute("DELETE FROM followed_journals WHERE id = ?", (journal_id,))
+
+    def update_followed_journal_rss(self, journal_id: int, rss_url: str | None) -> None:
+        clean_url = (rss_url or "").strip() or None
+        if clean_url is not None and not clean_url.lower().startswith(("http://", "https://")):
+            raise ValueError("La URL del feed RSS debe comenzar con http:// o https://")
+        with self._conn:
+            self._conn.execute(
+                "UPDATE followed_journals SET rss_url = ? WHERE id = ?",
+                (clean_url, journal_id),
+            )
 
     def list_followed_journals(self, enabled_only: bool = False) -> list[FollowedJournal]:
         sql = "SELECT * FROM followed_journals"
@@ -601,6 +641,132 @@ class PaperRepository:
         )
         counts["__untagged__"] = untagged
         return counts
+
+    # ------------------------------------------------------------------
+    # Caché local del mapa de coautoría (ahorra créditos y acelera sliders)
+    # ------------------------------------------------------------------
+
+    def get_cached_author_network(
+        self, author_id: str, max_age_days: int = 7
+    ) -> tuple[AuthorProfile | None, list[Paper], str] | None:
+        key = author_id.strip().upper()
+        row = self._conn.execute(
+            "SELECT profile_json, works_json, fetched_at FROM author_network_cache WHERE author_id = ?",
+            (key,),
+        ).fetchone()
+        if not row:
+            return None
+        fetched_at = str(row["fetched_at"])
+        if max_age_days > 0:
+            try:
+                fetched_dt = datetime.fromisoformat(fetched_at)
+                if fetched_dt.tzinfo is None:
+                    fetched_dt = fetched_dt.replace(tzinfo=timezone.utc)
+                if datetime.now(timezone.utc) - fetched_dt > timedelta(days=max_age_days):
+                    return None
+            except ValueError:
+                return None
+
+        profile: AuthorProfile | None = None
+        if row["profile_json"]:
+            pdata = json.loads(row["profile_json"])
+            profile = AuthorProfile(
+                openalex_id=pdata.get("openalex_id") or key,
+                display_name=pdata.get("display_name") or key,
+                orcid=pdata.get("orcid"),
+                institution=pdata.get("institution"),
+                country_code=pdata.get("country_code"),
+                works_count=int(pdata.get("works_count") or 0),
+                cited_by_count=int(pdata.get("cited_by_count") or 0),
+            )
+
+        works_raw = json.loads(row["works_json"])
+        works: list[Paper] = []
+        for w in works_raw:
+            authors = [
+                AuthorRef(
+                    name=a.get("name") or "Autor desconocido",
+                    openalex_id=a.get("openalex_id"),
+                    orcid=a.get("orcid"),
+                    position=a.get("position"),
+                    institution=a.get("institution"),
+                    country_code=a.get("country_code"),
+                )
+                for a in w.get("authors") or []
+            ]
+            works.append(
+                Paper(
+                    title=w.get("title") or "Sin título",
+                    source_name="openalex",
+                    source_id=w.get("source_id") or "",
+                    url=w.get("url") or "",
+                    published_date=_parse_iso_date(w.get("published_date")),
+                    authors=authors,
+                    journal=w.get("journal"),
+                    doi=w.get("doi"),
+                    cited_by_count=w.get("cited_by_count"),
+                    is_preprint=bool(w.get("is_preprint")),
+                )
+            )
+        return profile, works, fetched_at
+
+    def save_cached_author_network(
+        self,
+        author_id: str,
+        profile: AuthorProfile | None,
+        works: list[Paper],
+    ) -> None:
+        key = author_id.strip().upper()
+        profile_json = None
+        if profile is not None:
+            profile_json = json.dumps(
+                {
+                    "openalex_id": profile.openalex_id,
+                    "display_name": profile.display_name,
+                    "orcid": profile.orcid,
+                    "institution": profile.institution,
+                    "country_code": profile.country_code,
+                    "works_count": profile.works_count,
+                    "cited_by_count": profile.cited_by_count,
+                },
+                ensure_ascii=False,
+            )
+        works_payload = [
+            {
+                "source_id": w.source_id,
+                "title": w.title,
+                "published_date": w.published_date.isoformat() if w.published_date else None,
+                "journal": w.journal,
+                "url": w.url,
+                "doi": w.doi,
+                "cited_by_count": w.cited_by_count,
+                "is_preprint": w.is_preprint,
+                "authors": [
+                    {
+                        "name": a.name,
+                        "openalex_id": a.openalex_id,
+                        "orcid": a.orcid,
+                        "position": a.position,
+                        "institution": a.institution,
+                        "country_code": a.country_code,
+                    }
+                    for a in w.authors
+                ],
+            }
+            for w in works
+        ]
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO author_network_cache (author_id, profile_json, works_json, fetched_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(author_id) DO UPDATE SET
+                    profile_json = excluded.profile_json,
+                    works_json = excluded.works_json,
+                    fetched_at = excluded.fetched_at
+                """,
+                (key, profile_json, json.dumps(works_payload, ensure_ascii=False), _utc_now_iso()),
+            )
 
     def list_keyword_rules(self, enabled_only: bool = False) -> list[KeywordRule]:
         sql = "SELECT * FROM keyword_rules"

@@ -13,9 +13,10 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from paper_today.config import TAG_COLOR_PALETTE, AppConfig
+from paper_today.engine import build_coauthor_graph
 from paper_today.models import FollowedAuthor, FollowedJournal, KeywordRule
 from paper_today.services import SyncService
-from paper_today.sources import ArxivSource, OpenAlexSource, SourceError
+from paper_today.sources import ArxivSource, EuropePmcSource, OpenAlexSource, RssSource, SourceError
 from paper_today.storage import PaperRepository
 
 WEB_DIR = Path(__file__).resolve().parent
@@ -56,11 +57,15 @@ def create_app(
     config: AppConfig | None = None,
     openalex_factory: Callable[[AppConfig], Any] | None = None,
     arxiv_factory: Callable[[AppConfig], Any] | None = None,
+    rss_factory: Callable[[AppConfig], Any] | None = None,
+    europepmc_factory: Callable[[AppConfig], Any] | None = None,
 ) -> FastAPI:
     """Construye la aplicación FastAPI lista para correr localmente o testear."""
     cfg = config or AppConfig.from_env()
     oa_factory = openalex_factory or OpenAlexSource
     ax_factory = arxiv_factory or ArxivSource
+    rs_factory = rss_factory or RssSource
+    ep_factory = europepmc_factory or EuropePmcSource
 
     # Asegurar esquema inicial y datos semilla antes del primer request
     with PaperRepository(cfg.db_path) as init_repo:
@@ -232,6 +237,27 @@ def create_app(
         )
         return templates.TemplateResponse(request, "config.html", ctx)
 
+    @app.get("/network", response_class=HTMLResponse)
+    def view_network(
+        request: Request,
+        author_id: str = Query(default=""),
+        repo: PaperRepository = Depends(get_repo),
+    ) -> HTMLResponse:
+        authors = repo.list_followed_authors(enabled_only=False)
+        authors_with_id = [a for a in authors if a.openalex_id]
+        initial_author_id = author_id.strip().upper()
+        if not initial_author_id and authors_with_id:
+            initial_author_id = (authors_with_id[0].openalex_id or "").upper()
+        ctx = _base_context(request, repo, active_tab="network")
+        ctx.update(
+            {
+                "followed_authors": authors_with_id,
+                "initial_author_id": initial_author_id,
+                "has_openalex_key": bool(cfg.openalex_api_key),
+            }
+        )
+        return templates.TemplateResponse(request, "network.html", ctx)
+
     # ------------------------------------------------------------------
     # API interna (triage, sync, recálculo y buscadores en vivo)
     # ------------------------------------------------------------------
@@ -286,8 +312,19 @@ def create_app(
         days_back: int = Query(default=180, ge=1, le=1825),
         repo: PaperRepository = Depends(get_repo),
     ) -> JSONResponse:
-        with oa_factory(cfg) as openalex, ax_factory(cfg) as arxiv:
-            service = SyncService(repo=repo, openalex=openalex, arxiv=arxiv)
+        with (
+            oa_factory(cfg) as openalex,
+            ax_factory(cfg) as arxiv,
+            rs_factory(cfg) as rss,
+            ep_factory(cfg) as europepmc,
+        ):
+            service = SyncService(
+                repo=repo,
+                openalex=openalex,
+                arxiv=arxiv,
+                rss=rss,
+                europepmc=europepmc,
+            )
             report = service.run_sync(days_back=days_back)
 
         return JSONResponse(
@@ -307,17 +344,95 @@ def create_app(
         updated = SyncService(repo=repo).recalculate_all_scores()
         return JSONResponse({"ok": True, "updated": updated, "stats": repo.get_stats()})
 
+    @app.get("/api/network/{author_id}")
+    def api_author_network(
+        author_id: str,
+        min_shared: int = Query(default=1, ge=1, le=20),
+        max_coauthors: int = Query(default=25, ge=5, le=60),
+        max_authors_per_paper: int = Query(default=20, ge=2, le=100),
+        refresh: bool = Query(default=False),
+        repo: PaperRepository = Depends(get_repo),
+    ) -> JSONResponse:
+        norm_id = author_id.strip().rstrip("/").split("/")[-1].upper()
+        if not norm_id:
+            return JSONResponse({"ok": False, "error": "ID de autor inválido."}, status_code=400)
+
+        cached_hit = None if refresh else repo.get_cached_author_network(norm_id, max_age_days=7)
+        if cached_hit is not None:
+            profile, works, fetched_at = cached_hit
+            is_cached = True
+        else:
+            try:
+                with oa_factory(cfg) as openalex:
+                    profile = openalex.get_author_profile(norm_id)
+                    works = openalex.fetch_author_works_for_network(norm_id, limit=100)
+            except SourceError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+            repo.save_cached_author_network(norm_id, profile, works)
+            fetched_at = (repo.get_cached_author_network(norm_id, max_age_days=7) or (None, [], ""))[2]
+            is_cached = False
+
+        followed_ids = {
+            (a.openalex_id or "").upper()
+            for a in repo.list_followed_authors(enabled_only=True)
+            if a.openalex_id
+        }
+        graph = build_coauthor_graph(
+            center_id=norm_id,
+            works=works,
+            center_profile=profile,
+            followed_author_ids=followed_ids,
+            min_shared_papers=min_shared,
+            max_coauthors=max_coauthors,
+            max_authors_per_paper=max_authors_per_paper,
+        )
+        return JSONResponse(
+            {
+                "ok": True,
+                "cached": is_cached,
+                "fetched_at": fetched_at,
+                "graph": graph,
+            }
+        )
+
+    @app.post("/api/authors/follow")
+    async def api_follow_author(
+        request: Request,
+        repo: PaperRepository = Depends(get_repo),
+    ) -> JSONResponse:
+        payload = await request.json()
+        display_name = str(payload.get("display_name") or "").strip()
+        if not display_name:
+            raise HTTPException(status_code=400, detail="Falta display_name")
+        role_filter = str(payload.get("role_filter") or "any")
+        if role_filter not in ("any", "last", "first"):
+            role_filter = "any"
+        author_id = repo.add_followed_author(
+            FollowedAuthor(
+                id=None,
+                display_name=display_name,
+                openalex_id=(str(payload.get("openalex_id") or "").strip().upper() or None),
+                orcid=(str(payload.get("orcid") or "").strip() or None),
+                institution=(str(payload.get("institution") or "").strip() or None),
+                country_code=(str(payload.get("country_code") or "").strip().upper() or None),
+                role_filter=role_filter,
+            )
+        )
+        SyncService(repo=repo).recalculate_all_scores()
+        return JSONResponse({"ok": True, "author_id": author_id})
+
     @app.get("/api/search/authors", response_class=HTMLResponse)
     def api_search_authors(
         request: Request,
         q: str = Query(default=""),
+        mode: str = Query(default="config"),
     ) -> HTMLResponse:
         query = q.strip()
         if len(query) < 2:
             return templates.TemplateResponse(
                 request,
                 "partials/search_results.html",
-                {"kind": "authors", "results": [], "error": None, "query": query},
+                {"kind": "authors", "mode": mode, "results": [], "error": None, "query": query},
             )
         error: str | None = None
         results: list[Any] = []
@@ -329,7 +444,7 @@ def create_app(
         return templates.TemplateResponse(
             request,
             "partials/search_results.html",
-            {"kind": "authors", "results": results, "error": error, "query": query},
+            {"kind": "authors", "mode": mode, "results": results, "error": error, "query": query},
         )
 
     @app.get("/api/search/journals", response_class=HTMLResponse)
@@ -425,9 +540,13 @@ def create_app(
         issn: str = Form(default=""),
         openalex_id: str = Form(default=""),
         kind: str = Form(default="rmn"),
+        rss_url: str = Form(default=""),
         repo: PaperRepository = Depends(get_repo),
     ) -> RedirectResponse:
         try:
+            clean_rss = rss_url.strip() or None
+            if clean_rss and not clean_rss.lower().startswith(("http://", "https://")):
+                raise ValueError("La URL del feed RSS debe comenzar con http:// o https://")
             repo.add_followed_journal(
                 FollowedJournal(
                     id=None,
@@ -435,12 +554,25 @@ def create_app(
                     issn=issn.strip() or None,
                     openalex_id=openalex_id.strip() or None,
                     kind=kind if kind in ("rmn", "general") else "rmn",
+                    rss_url=clean_rss,
                 )
             )
             SyncService(repo=repo).recalculate_all_scores()
         except ValueError as exc:
-            return RedirectResponse(f"/config?err={exc}", status_code=303)
+            return RedirectResponse(f"/config?err={quote_plus(str(exc))}", status_code=303)
         return RedirectResponse("/config?msg=Revista+agregada+y+puntajes+recalculados", status_code=303)
+
+    @app.post("/config/journals/{journal_id}/rss")
+    def config_update_journal_rss(
+        journal_id: int,
+        rss_url: str = Form(default=""),
+        repo: PaperRepository = Depends(get_repo),
+    ) -> RedirectResponse:
+        try:
+            repo.update_followed_journal_rss(journal_id, rss_url)
+        except ValueError as exc:
+            return RedirectResponse(f"/config?err={quote_plus(str(exc))}", status_code=303)
+        return RedirectResponse(f"/config?msg={quote_plus('Feed RSS actualizado')}", status_code=303)
 
     @app.post("/config/journals/{journal_id}/toggle")
     def config_toggle_journal(

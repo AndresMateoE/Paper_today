@@ -89,6 +89,43 @@ class _FakeOpenAlex:
             )
         ]
 
+    def get_author_profile(self, author_id: str) -> AuthorProfile | None:
+        return AuthorProfile(
+            openalex_id=author_id,
+            display_name="Tito José Bonagamba",
+            orcid="0000-0001-8894-9170",
+            institution="USP",
+            country_code="BR",
+            works_count=300,
+            cited_by_count=5400,
+        )
+
+    def fetch_author_works_for_network(self, author_id: str, limit: int = 100) -> list[Paper]:
+        tito = AuthorRef(name="Tito José Bonagamba", openalex_id="A5003046925", institution="USP", country_code="BR")
+        ana = AuthorRef(name="Ana Pérez", openalex_id="A777777", institution="IFEG", country_code="AR")
+        return [
+            Paper(
+                title="Porous media NMR network paper 1",
+                source_name="openalex",
+                source_id="WN1",
+                url="https://doi.org/10.1000/n1",
+                published_date=date(2026, 6, 1),
+                authors=[tito, ana],
+                journal="JMR",
+                cited_by_count=5,
+            ),
+            Paper(
+                title="Porous media NMR network paper 2",
+                source_name="openalex",
+                source_id="WN2",
+                url="https://doi.org/10.1000/n2",
+                published_date=date(2026, 10, 1),
+                authors=[tito, ana],
+                journal="SSNMR",
+                cited_by_count=2,
+            ),
+        ]
+
 
 class _FakeArxiv:
     def __init__(self, config: AppConfig) -> None:
@@ -122,6 +159,44 @@ class _FakeArxiv:
         ]
 
 
+class _FakeRss:
+    def __init__(self, config: AppConfig) -> None:
+        self.config = config
+
+    def __enter__(self) -> _FakeRss:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        pass
+
+    def fetch_feed(self, feed_url: str, journal_name: str | None = None, limit: int = 40) -> list[Paper]:
+        return []
+
+
+class _FakeEuropePmc:
+    def __init__(self, config: AppConfig) -> None:
+        self.config = config
+
+    def __enter__(self) -> _FakeEuropePmc:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        pass
+
+    def fetch_by_keywords(self, query: str, days_back: int = 180, limit: int = 25) -> list[Paper]:
+        return []
+
+
 def _make_client(tmp_path: Path) -> TestClient:
     cfg = AppConfig(
         openalex_api_key="test-key",
@@ -132,6 +207,8 @@ def _make_client(tmp_path: Path) -> TestClient:
         config=cfg,
         openalex_factory=_FakeOpenAlex,
         arxiv_factory=_FakeArxiv,
+        rss_factory=_FakeRss,
+        europepmc_factory=_FakeEuropePmc,
     )
     return TestClient(app)
 
@@ -250,6 +327,27 @@ def test_config_crud_search_and_rescore(tmp_path: Path) -> None:
     assert rescore.status_code == 200
     assert rescore.json()["updated"] == 2
 
+    # Actualizar RSS de una revista en /config
+    import re
+
+    cfg_html = client.get("/config").text
+    rss_match = re.search(r'action="/config/journals/(\d+)/rss"', cfg_html)
+    assert rss_match is not None
+    jid = rss_match.group(1)
+    bad_rss = client.post(
+        f"/config/journals/{jid}/rss",
+        data={"rss_url": "ftp://invalido"},
+        follow_redirects=True,
+    )
+    assert "http://" in bad_rss.text
+    good_rss = client.post(
+        f"/config/journals/{jid}/rss",
+        data={"rss_url": "https://example.org/custom-feed.xml"},
+        follow_redirects=True,
+    )
+    assert good_rss.status_code == 200
+    assert "https://example.org/custom-feed.xml" in good_rss.text
+
 
 def test_saved_folders_tags_create_filter_and_delete(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
@@ -304,3 +402,48 @@ def test_saved_folders_tags_create_filter_and_delete(tmp_path: Path) -> None:
     assert del_resp.status_code == 200
     assert 'data-tag="Tesis"' not in del_resp.text
     assert 'data-tag="Idea"' in del_resp.text
+
+
+def test_network_page_cache_and_follow_endpoint(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+
+    page = client.get("/network")
+    assert page.status_code == 200
+    assert "Red de coautoría" in page.text
+
+    # Búsqueda en modo red devuelve link "Ver red"
+    search = client.get("/api/search/authors?q=Blumich&mode=network")
+    assert search.status_code == 200
+    assert "Ver red" in search.text
+    assert "/network?author_id=A999999" in search.text
+
+    # Primera llamada carga desde fuente (cached=False)
+    r1 = client.get("/api/network/A5003046925?min_shared=2")
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["ok"] is True
+    assert d1["cached"] is False
+    assert d1["graph"]["stats"]["shown_coauthors"] == 1
+
+    # Segunda llamada sirve desde caché SQLite (cached=True)
+    r2 = client.get("/api/network/A5003046925?min_shared=2")
+    assert r2.status_code == 200
+    assert r2.json()["cached"] is True
+
+    # Seguir coautor directo desde el inspector
+    follow = client.post(
+        "/api/authors/follow",
+        json={
+            "display_name": "Ana Pérez",
+            "openalex_id": "A777777",
+            "institution": "IFEG",
+            "country_code": "AR",
+        },
+    )
+    assert follow.status_code == 200
+    assert follow.json()["ok"] is True
+
+    # El grafo ahora marca al coautor como seguido
+    r3 = client.get("/api/network/A5003046925?min_shared=2")
+    nodes = {n["id"]: n for n in r3.json()["graph"]["nodes"]}
+    assert nodes["A777777"]["is_followed"] is True
