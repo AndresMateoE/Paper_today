@@ -362,6 +362,9 @@ body {
   margin-bottom: 8px;
 }
 .tag-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--muted);
@@ -370,11 +373,136 @@ body {
   padding: 3px 10px;
   border-radius: 999px;
   cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.tag-toggle:hover {
+  border-color: var(--tag-color, var(--accent));
+  color: var(--text);
 }
 .tag-toggle.active {
-  background: var(--accent-soft);
-  color: var(--accent);
-  border-color: #93c5fd;
+  background: color-mix(in srgb, var(--tag-color, var(--accent)) 14%, #ffffff);
+  color: var(--tag-color, var(--accent));
+  border-color: var(--tag-color, var(--accent));
+}
+
+.badge-user-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: color-mix(in srgb, var(--tag-color, var(--accent)) 14%, #ffffff);
+  color: var(--tag-color, var(--accent));
+  border: 1px solid color-mix(in srgb, var(--tag-color, var(--accent)) 35%, transparent);
+}
+
+/* Carpetas / Tags bar in Guardados */
+.folders-bar {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  box-shadow: var(--shadow);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.folders-pills {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1 1 320px;
+}
+.folder-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 0.85rem;
+  font-weight: 500;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.folder-pill:hover {
+  border-color: var(--tag-color, var(--accent));
+}
+.folder-pill.active {
+  background: color-mix(in srgb, var(--tag-color, var(--accent)) 14%, #ffffff);
+  border-color: var(--tag-color, var(--accent));
+  color: var(--tag-color, var(--accent));
+  font-weight: 600;
+}
+.folder-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tag-color, #94a3b8);
+  flex-shrink: 0;
+}
+.folders-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.folder-drawer {
+  width: 100%;
+  padding-top: 10px;
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.folder-create-form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.folder-create-form .input { flex: 1 1 220px; }
+.color-swatches {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.color-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+}
+.color-swatch.selected {
+  border-color: #182230;
+  box-shadow: 0 0 0 2px #fff inset;
+}
+.color-picker {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1px;
+  background: var(--surface);
+  cursor: pointer;
+}
+.manage-tags-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.manage-tag-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fcfdff;
+  font-size: 0.86rem;
 }
 .notes-row {
   display: flex;

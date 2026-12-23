@@ -147,3 +147,23 @@ DEFAULT_SEED_KEYWORD_RULES: list[dict[str, Any]] = [
         "weight": 35.0,
     },
 ]
+
+# Paleta de colores legibles para carpetas / etiquetas en Guardados
+TAG_COLOR_PALETTE: list[str] = [
+    "#1d4ed8",  # azul
+    "#0f766e",  # verde petróleo
+    "#6d28d9",  # violeta
+    "#b91c1c",  # rojo
+    "#b45309",  # ámbar
+    "#0369a1",  # celeste oscuro
+    "#4d7c0f",  # oliva
+    "#be185d",  # magenta
+]
+
+# Carpetas / etiquetas semilla en Guardados
+DEFAULT_SAVED_TAGS: list[dict[str, str]] = [
+    {"name": "Competencia", "color": "#b91c1c"},
+    {"name": "Idea", "color": "#6d28d9"},
+    {"name": "Método", "color": "#0f766e"},
+    {"name": "Citar", "color": "#b45309"},
+]

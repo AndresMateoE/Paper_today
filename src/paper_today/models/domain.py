@@ -168,3 +168,13 @@ class SyncReport:
     merged_count: int = 0
     skipped_count: int = 0
     errors: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class SavedTag:
+    """Carpeta / etiqueta personalizable con nombre y color para Guardados."""
+
+    id: int | None
+    name: str
+    color: str = "#1d4ed8"
+

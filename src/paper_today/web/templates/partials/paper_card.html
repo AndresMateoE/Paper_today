@@ -27,6 +27,12 @@
       {% for src in item.sources %}
         <span class="badge badge-source">{{ src }}</span>
       {% endfor %}
+
+      {% for utag in item.user_tags %}
+        <span class="badge badge-user-tag" style="--tag-color: {{ tag_colors.get(utag, '#1d4ed8') }};">
+          <span class="folder-dot" aria-hidden="true"></span>{{ utag }}
+        </span>
+      {% endfor %}
     </div>
 
     <div class="card-date">
@@ -79,13 +85,16 @@
   {% if view_status == 'saved' %}
     <div class="saved-panel" data-paper-id="{{ item.id }}">
       <div class="tags-row">
-        <span class="muted small">Etiquetas:</span>
-        {% for tag in suggested_tags %}
+        <span class="muted small">Carpetas / Tags:</span>
+        {% for tag in saved_tags %}
           <button
             type="button"
-            class="tag-toggle {% if tag in item.user_tags %}active{% endif %}"
-            data-tag="{{ tag }}"
-          >{{ tag }}</button>
+            class="tag-toggle {% if tag.name in item.user_tags %}active{% endif %}"
+            data-tag="{{ tag.name }}"
+            style="--tag-color: {{ tag.color }};"
+          ><span class="folder-dot" aria-hidden="true"></span>{{ tag.name }}</button>
+        {% else %}
+          <span class="small muted">Creá una carpeta arriba con <strong>+ Nueva carpeta</strong>.</span>
         {% endfor %}
       </div>
       <div class="notes-row">

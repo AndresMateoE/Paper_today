@@ -9,6 +9,7 @@ from .domain import (
     JournalProfile,
     KeywordRule,
     Paper,
+    SavedTag,
     StoredPaper,
     SyncReport,
 )
@@ -22,6 +23,7 @@ __all__ = [
     "JournalProfile",
     "KeywordRule",
     "Paper",
+    "SavedTag",
     "StoredPaper",
     "SyncReport",
 ]

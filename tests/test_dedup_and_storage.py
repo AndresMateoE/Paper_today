@@ -187,3 +187,89 @@ def test_repository_preserves_user_status_and_tracks_multi_source() -> None:
         assert stats["saved"] == 1
         assert stats["multi_source"] == 1
         assert stats["with_abstract"] == 1
+
+
+def test_saved_tags_crud_counts_and_filtering() -> None:
+    with PaperRepository(":memory:") as repo:
+        repo.init_db()
+        repo.seed_defaults_if_empty()
+
+        # Defaults creados
+        initial_tags = {t.name for t in repo.list_tags()}
+        assert {"Competencia", "Idea", "Método", "Citar"}.issubset(initial_tags)
+
+        # Crear tag personalizado con color
+        tid = repo.add_tag("Tesis cap. 2", "#be185d")
+        assert any(t.name == "Tesis cap. 2" and t.color == "#be185d" for t in repo.list_tags())
+
+        # Color inválido cae al default seguro
+        repo.add_tag("Revision", "no-es-color")
+        rev = next(t for t in repo.list_tags() if t.name == "Revision")
+        assert rev.color.startswith("#") and len(rev.color) == 7
+
+        # Insertar 2 papers guardados (uno multi-tag, otro sin tag)
+        p1 = Paper(
+            title="Paper A on porous media NMR",
+            source_name="openalex",
+            source_id="WA",
+            url="https://example.org/a",
+            published_date=date(2026, 12, 1),
+            authors=[AuthorRef(name="Autor A")],
+        )
+        p2 = Paper(
+            title="Paper B on TD-NMR",
+            source_name="openalex",
+            source_id="WB",
+            url="https://example.org/b",
+            published_date=date(2026, 12, 2),
+            authors=[AuthorRef(name="Autor B")],
+        )
+        id1, _ = repo.upsert_paper(p1)
+        id2, _ = repo.upsert_paper(p2)
+        repo.update_paper_status(id1, status="saved", tags=["Tesis cap. 2", "Idea"])
+        repo.update_paper_status(id2, status="saved", tags=[])
+
+        counts = repo.get_saved_tag_counts()
+        assert counts["Tesis cap. 2"] == 1
+        assert counts["Idea"] == 1
+        assert counts["__untagged__"] == 1
+
+        # Filtrar por tag y por __untagged__
+        by_tesis = repo.list_papers(status="saved", tag="Tesis cap. 2")
+        assert [x.id for x in by_tesis] == [id1]
+        untagged = repo.list_papers(status="saved", tag="__untagged__")
+        assert [x.id for x in untagged] == [id2]
+
+        # Renombrar propaga a papers.user_tags_json
+        repo.update_tag(tid, "Tesis Cap 2", "#0369a1")
+        p1_reloaded = repo.get_paper(id1)
+        assert p1_reloaded is not None
+        assert "Tesis Cap 2" in p1_reloaded.user_tags
+        assert "Tesis cap. 2" not in p1_reloaded.user_tags
+
+        # Borrar quita el tag de saved_tags y de los papers
+        repo.delete_tag(tid)
+        p1_after = repo.get_paper(id1)
+        assert p1_after is not None
+        assert p1_after.user_tags == ["Idea"]
+        assert all(t.id != tid for t in repo.list_tags())
+
+
+def test_seed_migrates_existing_user_tags_into_saved_tags() -> None:
+    with PaperRepository(":memory:") as repo:
+        repo.init_db()
+        p = Paper(
+            title="Legacy tagged paper in RMN",
+            source_name="openalex",
+            source_id="WLEG",
+            url="https://example.org/leg",
+            published_date=date(2026, 11, 1),
+            authors=[AuthorRef(name="Autor L")],
+        )
+        pid, _ = repo.upsert_paper(p)
+        repo.update_paper_status(pid, status="saved", tags=["CarpetaVieja"])
+        repo.seed_defaults_if_empty()
+
+        names = {t.name for t in repo.list_tags()}
+        assert "CarpetaVieja" in names
+        assert "Competencia" in names

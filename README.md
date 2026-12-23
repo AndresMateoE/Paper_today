@@ -9,7 +9,10 @@ Combina **OpenAlex** y **arXiv**, elimina duplicados entre fuentes, explica por 
 
 ## Instalación rápida (para probar en tu PC)
 
-### 1. Instalar `uv` (gestor de Python, solo la primera vez)
+### 1. Instalar `uv` (opcional en Windows — `iniciar.bat` lo detecta)
+
+En **Windows**, `iniciar.bat` detecta automáticamente si te falta `uv`, te avisa qué es y **te ofrece instalarlo en un paso**.
+Si preferís instalarlo manualmente o usás Linux/macOS:
 
 En **Windows (PowerShell)**:
 ```powershell
@@ -66,7 +69,7 @@ Se abre automáticamente `http://127.0.0.1:8000` en tu navegador. La primera vez
 ## Cómo usar el muro
 
 * **Muro (`/`):** papers sin revisar ordenados por relevancia explicable (autores seguidos `+100`, revistas RMN `+25`, reglas temáticas bilingües y bonus por revista general). Podés filtrar por texto, fechas, solo autores seguidos o preprints, y hacer triage en 1 clic (**★ Guardar** / **✓ Descartar**).
-* **Guardados (`/saved`):** tu lista curada con etiquetas rápidas (`Competencia`, `Idea`, `Método`, `Citar`) y notas breves.
+* **Guardados (`/saved`):** tu lista curada organizada en **carpetas / etiquetas con nombre y color** personalizables (cada paper puede tener múltiples tags a la vez). Podés crear/quitar carpetas, filtrar por carpeta o *Sin etiqueta*, y guardar notas breves.
 * **Descartados (`/dismissed`):** permite restaurar al muro cualquier paper descartado por error.
 * **Configuración (`/config`):** buscador en vivo en OpenAlex para seguir nuevos autores (con filtro de rol: cualquier posición, último autor / PI, o 1er autor) y revistas (`RMN` o `General`), además de reglas de palabras clave bilingües. Cada cambio recalcula el ranking automáticamente.
 

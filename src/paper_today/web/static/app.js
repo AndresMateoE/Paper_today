@@ -15,10 +15,20 @@
     if (!stats) return;
     const inboxEl = document.getElementById("count-inbox");
     const savedEl = document.getElementById("count-saved");
+    const savedAllEl = document.getElementById("count-saved-all");
     const dismissedEl = document.getElementById("count-dismissed");
     if (inboxEl) inboxEl.textContent = stats.inbox;
     if (savedEl) savedEl.textContent = stats.saved;
+    if (savedAllEl) savedAllEl.textContent = stats.saved;
     if (dismissedEl) dismissedEl.textContent = stats.dismissed;
+  }
+
+  function updateTagCounts(tagCounts) {
+    if (!tagCounts) return;
+    document.querySelectorAll("[data-tag-count]").forEach((el) => {
+      const key = el.dataset.tagCount;
+      el.textContent = tagCounts[key] !== undefined ? tagCounts[key] : 0;
+    });
   }
 
   function updateVisibleCount() {
@@ -57,6 +67,7 @@
       if (!resp.ok) throw new Error("No se pudo actualizar el estado.");
       const data = await resp.json();
       updateCounters(data.stats);
+      updateTagCounts(data.tag_counts);
 
       card.classList.add("removing");
       updateVisibleCount();
@@ -92,6 +103,8 @@
       }),
     });
     if (!resp.ok) throw new Error("No se pudo guardar.");
+    const data = await resp.json();
+    updateTagCounts(data.tag_counts);
     if (feedback) {
       feedback.textContent = feedbackText;
       window.setTimeout(() => { feedback.textContent = ""; }, 2500);
@@ -127,6 +140,40 @@
       }
     }
   });
+
+  // Drawers de carpetas / tags en Guardados
+  const btnNewFolder = document.getElementById("btn-toggle-new-folder");
+  const btnManageFolders = document.getElementById("btn-toggle-manage-folders");
+  const drawerNewFolder = document.getElementById("drawer-new-folder");
+  const drawerManageFolders = document.getElementById("drawer-manage-folders");
+
+  if (btnNewFolder && drawerNewFolder) {
+    btnNewFolder.addEventListener("click", () => {
+      drawerNewFolder.classList.toggle("hidden");
+      if (drawerManageFolders) drawerManageFolders.classList.add("hidden");
+    });
+  }
+  if (btnManageFolders && drawerManageFolders) {
+    btnManageFolders.addEventListener("click", () => {
+      drawerManageFolders.classList.toggle("hidden");
+      if (drawerNewFolder) drawerNewFolder.classList.add("hidden");
+    });
+  }
+
+  // Selector visual de color para nueva carpeta/etiqueta
+  const colorPicker = document.getElementById("new-folder-color");
+  document.querySelectorAll(".color-swatch").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".color-swatch").forEach((b) => b.classList.remove("selected"));
+      btn.classList.add("selected");
+      if (colorPicker) colorPicker.value = btn.dataset.color;
+    });
+  });
+  if (colorPicker) {
+    colorPicker.addEventListener("input", () => {
+      document.querySelectorAll(".color-swatch").forEach((b) => b.classList.remove("selected"));
+    });
+  }
 
   // Botón global "Actualizar" (sync multi-fuente)
   const syncBtn = document.getElementById("btn-sync");

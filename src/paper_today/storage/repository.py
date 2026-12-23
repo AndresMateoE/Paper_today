@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -10,9 +11,11 @@ from types import TracebackType
 from typing import Any
 
 from paper_today.config import (
+    DEFAULT_SAVED_TAGS,
     DEFAULT_SEED_AUTHORS,
     DEFAULT_SEED_KEYWORD_RULES,
     DEFAULT_TEST_JOURNALS,
+    TAG_COLOR_PALETTE,
 )
 from paper_today.engine.dedup import (
     is_probable_duplicate,
@@ -28,9 +31,19 @@ from paper_today.models import (
     FollowedJournal,
     KeywordRule,
     Paper,
+    SavedTag,
     StoredPaper,
     SyncReport,
 )
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _sanitize_hex_color(color: str | None) -> str:
+    value = (color or "").strip()
+    if _HEX_COLOR_RE.match(value):
+        return value.lower()
+    return TAG_COLOR_PALETTE[0]
 
 
 def _utc_now_iso() -> str:
@@ -135,6 +148,13 @@ CREATE TABLE IF NOT EXISTS keyword_rules (
     enabled INTEGER NOT NULL DEFAULT 1
 );
 
+CREATE TABLE IF NOT EXISTS saved_tags (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    color TEXT NOT NULL DEFAULT '#1d4ed8',
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sync_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     started_at TEXT NOT NULL,
@@ -222,6 +242,33 @@ class PaperRepository:
                         weight=float(item.get("weight", 25.0)),
                     )
                 )
+
+        tags_count = self._conn.execute("SELECT COUNT(*) FROM saved_tags").fetchone()[0]
+        if tags_count == 0:
+            for item in DEFAULT_SAVED_TAGS:
+                self.add_tag(name=item["name"], color=item["color"])
+
+        # Migración suave: si ya había tags en papers.user_tags_json que no existen en saved_tags, crearlos
+        existing_tag_names = {
+            row["name"].lower()
+            for row in self._conn.execute("SELECT name FROM saved_tags").fetchall()
+        }
+        used_rows = self._conn.execute(
+            "SELECT DISTINCT user_tags_json FROM papers WHERE user_tags_json != '[]'"
+        ).fetchall()
+        color_idx = len(existing_tag_names)
+        for row in used_rows:
+            try:
+                tags_list = json.loads(row["user_tags_json"])
+            except (TypeError, json.JSONDecodeError):
+                continue
+            for raw_tag in tags_list:
+                tag_name = str(raw_tag).strip()
+                if tag_name and tag_name.lower() not in existing_tag_names:
+                    color = TAG_COLOR_PALETTE[color_idx % len(TAG_COLOR_PALETTE)]
+                    self.add_tag(tag_name, color=color)
+                    existing_tag_names.add(tag_name.lower())
+                    color_idx += 1
 
     # ------------------------------------------------------------------
     # CRUD básico de configuración (autores, revistas, keywords)
@@ -441,6 +488,120 @@ class PaperRepository:
         with self._conn:
             self._conn.execute("DELETE FROM keyword_rules WHERE id = ?", (rule_id,))
 
+    # ------------------------------------------------------------------
+    # CRUD de carpetas / etiquetas (saved_tags)
+    # ------------------------------------------------------------------
+
+    def list_tags(self) -> list[SavedTag]:
+        rows = self._conn.execute(
+            "SELECT id, name, color FROM saved_tags ORDER BY LOWER(name) ASC"
+        ).fetchall()
+        return [
+            SavedTag(id=int(row["id"]), name=row["name"], color=row["color"])
+            for row in rows
+        ]
+
+    def add_tag(self, name: str, color: str = "#1d4ed8") -> int:
+        clean_name = " ".join(name.split()).strip()
+        if not clean_name:
+            raise ValueError("El nombre de la carpeta/etiqueta no puede estar vacío.")
+        if clean_name == "__untagged__":
+            raise ValueError("Nombre reservado.")
+        safe_color = _sanitize_hex_color(color)
+        existing = self._conn.execute(
+            "SELECT id FROM saved_tags WHERE LOWER(name) = LOWER(?)",
+            (clean_name,),
+        ).fetchone()
+        if existing:
+            with self._conn:
+                self._conn.execute(
+                    "UPDATE saved_tags SET color = ? WHERE id = ?",
+                    (safe_color, int(existing["id"])),
+                )
+            return int(existing["id"])
+        with self._conn:
+            cursor = self._conn.execute(
+                "INSERT INTO saved_tags (name, color, created_at) VALUES (?, ?, ?)",
+                (clean_name, safe_color, _utc_now_iso()),
+            )
+            return int(cursor.lastrowid)
+
+    def update_tag(self, tag_id: int, name: str, color: str) -> None:
+        clean_name = " ".join(name.split()).strip()
+        if not clean_name:
+            raise ValueError("El nombre de la carpeta/etiqueta no puede estar vacío.")
+        if clean_name == "__untagged__":
+            raise ValueError("Nombre reservado.")
+        safe_color = _sanitize_hex_color(color)
+        row = self._conn.execute(
+            "SELECT name FROM saved_tags WHERE id = ?", (tag_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError("Etiqueta no encontrada.")
+        old_name = row["name"]
+        conflict = self._conn.execute(
+            "SELECT id FROM saved_tags WHERE LOWER(name) = LOWER(?) AND id != ?",
+            (clean_name, tag_id),
+        ).fetchone()
+        if conflict:
+            raise ValueError(f"Ya existe una carpeta/etiqueta llamada '{clean_name}'.")
+        with self._conn:
+            self._conn.execute(
+                "UPDATE saved_tags SET name = ?, color = ? WHERE id = ?",
+                (clean_name, safe_color, tag_id),
+            )
+            if old_name != clean_name:
+                paper_rows = self._conn.execute(
+                    "SELECT id, user_tags_json FROM papers WHERE user_tags_json != '[]'"
+                ).fetchall()
+                for prow in paper_rows:
+                    tags = json.loads(prow["user_tags_json"])
+                    if old_name in tags:
+                        updated = list(dict.fromkeys(clean_name if t == old_name else t for t in tags))
+                        self._conn.execute(
+                            "UPDATE papers SET user_tags_json = ? WHERE id = ?",
+                            (json.dumps(updated, ensure_ascii=False), int(prow["id"])),
+                        )
+
+    def delete_tag(self, tag_id: int) -> None:
+        row = self._conn.execute(
+            "SELECT name FROM saved_tags WHERE id = ?", (tag_id,)
+        ).fetchone()
+        if row is None:
+            return
+        tag_name = row["name"]
+        with self._conn:
+            self._conn.execute("DELETE FROM saved_tags WHERE id = ?", (tag_id,))
+            paper_rows = self._conn.execute(
+                "SELECT id, user_tags_json FROM papers WHERE user_tags_json != '[]'"
+            ).fetchall()
+            for prow in paper_rows:
+                tags = json.loads(prow["user_tags_json"])
+                if tag_name in tags:
+                    filtered = [t for t in tags if t != tag_name]
+                    self._conn.execute(
+                        "UPDATE papers SET user_tags_json = ? WHERE id = ?",
+                        (json.dumps(filtered, ensure_ascii=False), int(prow["id"])),
+                    )
+
+    def get_saved_tag_counts(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        rows = self._conn.execute(
+            "SELECT je.value AS tag, COUNT(*) AS cnt "
+            "FROM papers p, json_each(p.user_tags_json) je "
+            "WHERE p.status = 'saved' "
+            "GROUP BY je.value"
+        ).fetchall()
+        for row in rows:
+            counts[str(row["tag"])] = int(row["cnt"])
+        untagged = int(
+            self._conn.execute(
+                "SELECT COUNT(*) FROM papers WHERE status = 'saved' AND user_tags_json = '[]'"
+            ).fetchone()[0]
+        )
+        counts["__untagged__"] = untagged
+        return counts
+
     def list_keyword_rules(self, enabled_only: bool = False) -> list[KeywordRule]:
         sql = "SELECT * FROM keyword_rules"
         if enabled_only:
@@ -464,71 +625,93 @@ class PaperRepository:
     # Reconstrucción de StoredPaper y búsqueda de duplicados
     # ------------------------------------------------------------------
 
-    def _hydrate_paper(self, row: sqlite3.Row) -> StoredPaper:
-        paper_id = int(row["id"])
-        author_rows = self._conn.execute(
-            "SELECT * FROM paper_authors WHERE paper_id = ? ORDER BY position_idx ASC",
-            (paper_id,),
-        ).fetchall()
-        authors = [
-            AuthorRef(
-                name=a["name"],
-                openalex_id=a["openalex_id"],
-                orcid=a["orcid"],
-                position=a["position"],
-                institution=a["institution"],
-                country_code=a["country_code"],
+    def _hydrate_papers(self, rows: list[sqlite3.Row]) -> list[StoredPaper]:
+        """Hidrata una lista de filas en lote (evita el problema N+1 de SQLite)."""
+        if not rows:
+            return []
+
+        paper_ids = [int(row["id"]) for row in rows]
+        placeholders = ",".join("?" for _ in paper_ids)
+
+        authors_by_paper: dict[int, list[AuthorRef]] = {pid: [] for pid in paper_ids}
+        for a in self._conn.execute(
+            f"SELECT * FROM paper_authors WHERE paper_id IN ({placeholders}) "
+            "ORDER BY paper_id ASC, position_idx ASC",
+            paper_ids,
+        ).fetchall():
+            authors_by_paper[int(a["paper_id"])].append(
+                AuthorRef(
+                    name=a["name"],
+                    openalex_id=a["openalex_id"],
+                    orcid=a["orcid"],
+                    position=a["position"],
+                    institution=a["institution"],
+                    country_code=a["country_code"],
+                )
             )
-            for a in author_rows
-        ]
-        topic_rows = self._conn.execute(
-            "SELECT topic FROM paper_topics WHERE paper_id = ?",
-            (paper_id,),
-        ).fetchall()
-        topics = [t["topic"] for t in topic_rows]
 
-        source_rows = self._conn.execute(
-            "SELECT source_name, source_id FROM paper_sources WHERE paper_id = ? ORDER BY fetched_at ASC",
-            (paper_id,),
-        ).fetchall()
-        source_names: list[str] = []
-        primary_source_name = "unknown"
-        primary_source_id = str(paper_id)
-        if source_rows:
-            primary_source_name = source_rows[0]["source_name"]
-            primary_source_id = source_rows[0]["source_id"]
-            for s in source_rows:
-                if s["source_name"] not in source_names:
-                    source_names.append(s["source_name"])
+        topics_by_paper: dict[int, list[str]] = {pid: [] for pid in paper_ids}
+        for t in self._conn.execute(
+            f"SELECT paper_id, topic FROM paper_topics WHERE paper_id IN ({placeholders})",
+            paper_ids,
+        ).fetchall():
+            topics_by_paper[int(t["paper_id"])].append(t["topic"])
 
-        paper = Paper(
-            title=row["title"],
-            source_name=primary_source_name,
-            source_id=primary_source_id,
-            url=row["url"],
-            published_date=_parse_iso_date(row["published_date"]),
-            authors=authors,
-            journal=row["journal"],
-            abstract=row["abstract"],
-            doi=row["doi"],
-            arxiv_id=row["arxiv_id"],
-            oa_url=row["oa_url"],
-            topics=topics,
-            cited_by_count=row["cited_by_count"],
-            is_preprint=bool(row["is_preprint"]),
-        )
-        return StoredPaper(
-            id=paper_id,
-            paper=paper,
-            sources=source_names,
-            status=row["status"],
-            relevance_score=float(row["relevance_score"]),
-            match_reasons=json.loads(row["match_reasons_json"]),
-            user_tags=json.loads(row["user_tags_json"]),
-            user_notes=row["user_notes"],
-            first_seen_at=row["first_seen_at"],
-            updated_at=row["updated_at"],
-        )
+        sources_by_paper: dict[int, list[tuple[str, str]]] = {pid: [] for pid in paper_ids}
+        for s in self._conn.execute(
+            f"SELECT paper_id, source_name, source_id FROM paper_sources "
+            f"WHERE paper_id IN ({placeholders}) ORDER BY paper_id ASC, fetched_at ASC",
+            paper_ids,
+        ).fetchall():
+            sources_by_paper[int(s["paper_id"])].append((s["source_name"], s["source_id"]))
+
+        result: list[StoredPaper] = []
+        for row in rows:
+            paper_id = int(row["id"])
+            source_entries = sources_by_paper[paper_id]
+            source_names: list[str] = []
+            primary_source_name = "unknown"
+            primary_source_id = str(paper_id)
+            if source_entries:
+                primary_source_name, primary_source_id = source_entries[0]
+                for sname, _ in source_entries:
+                    if sname not in source_names:
+                        source_names.append(sname)
+
+            paper = Paper(
+                title=row["title"],
+                source_name=primary_source_name,
+                source_id=primary_source_id,
+                url=row["url"],
+                published_date=_parse_iso_date(row["published_date"]),
+                authors=authors_by_paper[paper_id],
+                journal=row["journal"],
+                abstract=row["abstract"],
+                doi=row["doi"],
+                arxiv_id=row["arxiv_id"],
+                oa_url=row["oa_url"],
+                topics=topics_by_paper[paper_id],
+                cited_by_count=row["cited_by_count"],
+                is_preprint=bool(row["is_preprint"]),
+            )
+            result.append(
+                StoredPaper(
+                    id=paper_id,
+                    paper=paper,
+                    sources=source_names,
+                    status=row["status"],
+                    relevance_score=float(row["relevance_score"]),
+                    match_reasons=json.loads(row["match_reasons_json"]),
+                    user_tags=json.loads(row["user_tags_json"]),
+                    user_notes=row["user_notes"],
+                    first_seen_at=row["first_seen_at"],
+                    updated_at=row["updated_at"],
+                )
+            )
+        return result
+
+    def _hydrate_paper(self, row: sqlite3.Row) -> StoredPaper:
+        return self._hydrate_papers([row])[0]
 
     def get_paper(self, paper_id: int) -> StoredPaper | None:
         row = self._conn.execute("SELECT * FROM papers WHERE id = ?", (paper_id,)).fetchone()
@@ -798,6 +981,7 @@ class PaperRepository:
         days_back: int | None = None,
         only_followed_authors: bool = False,
         only_preprints: bool = False,
+        tag: str | None = None,
     ) -> list[StoredPaper]:
         clauses: list[str] = ["p.relevance_score >= ?"]
         params: list[object] = [min_score]
@@ -813,6 +997,12 @@ class PaperRepository:
             params.append("%Autor seguido%")
         if only_preprints:
             clauses.append("p.is_preprint = 1")
+        if tag:
+            if tag == "__untagged__":
+                clauses.append("p.user_tags_json = '[]'")
+            else:
+                clauses.append("EXISTS (SELECT 1 FROM json_each(p.user_tags_json) WHERE value = ?)")
+                params.append(tag)
         if query and query.strip():
             like = f"%{query.strip()}%"
             clauses.append(
@@ -839,7 +1029,7 @@ class PaperRepository:
             """,
             params,
         ).fetchall()
-        return [self._hydrate_paper(row) for row in rows]
+        return self._hydrate_papers(rows)
 
     def get_last_sync_run(self) -> dict[str, Any] | None:
         row = self._conn.execute(

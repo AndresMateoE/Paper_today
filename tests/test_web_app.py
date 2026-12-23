@@ -249,3 +249,58 @@ def test_config_crud_search_and_rescore(tmp_path: Path) -> None:
     rescore = client.post("/api/rescore")
     assert rescore.status_code == 200
     assert rescore.json()["updated"] == 2
+
+
+def test_saved_folders_tags_create_filter_and_delete(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    client.post("/api/sync?days_back=180")
+
+    # Crear carpeta/etiqueta nueva con color
+    create_resp = client.post(
+        "/saved/tags",
+        data={"name": "Tesis", "color": "#be185d"},
+        follow_redirects=True,
+    )
+    assert create_resp.status_code == 200
+    assert "Tesis" in create_resp.text
+
+    # Guardar paper 1 con múltiples tags y paper 2 sin tags
+    r1 = client.post(
+        "/api/papers/1/status",
+        json={"status": "saved", "tags": ["Tesis", "Idea"]},
+    )
+    assert r1.status_code == 200
+    assert r1.json()["tag_counts"]["Tesis"] == 1
+    assert r1.json()["tag_counts"]["Idea"] == 1
+
+    r2 = client.post("/api/papers/2/status", json={"status": "saved", "tags": []})
+    assert r2.status_code == 200
+    assert r2.json()["tag_counts"]["__untagged__"] == 1
+
+    # Filtrar por carpeta "Tesis"
+    tesis_html = client.get("/saved?tag=Tesis").text
+    assert "Porous media relaxometry by Tito Bonagamba group" in tesis_html
+    assert "Single-sided NMR prototype" not in tesis_html
+
+    # Filtrar por "Sin etiqueta"
+    untagged_html = client.get("/saved?tag=__untagged__").text
+    assert "Single-sided NMR prototype" in untagged_html
+    assert "Porous media relaxometry by Tito Bonagamba group" not in untagged_html
+
+    # Eliminar carpeta "Tesis" usando el ID encontrado en /saved
+    import re
+
+    saved_html = client.get("/saved").text
+    match = re.search(r'action="/saved/tags/(\d+)/delete"', saved_html)
+    assert match is not None
+    # Localizar específicamente el botón de "Tesis" dentro del drawer Administrar
+    tesis_match = re.search(
+        r'class="manage-tag-item">.*?<span>Tesis</span>.*?action="/saved/tags/(\d+)/delete"',
+        saved_html,
+        flags=re.DOTALL,
+    )
+    assert tesis_match is not None
+    del_resp = client.post(f"/saved/tags/{tesis_match.group(1)}/delete", follow_redirects=True)
+    assert del_resp.status_code == 200
+    assert 'data-tag="Tesis"' not in del_resp.text
+    assert 'data-tag="Idea"' in del_resp.text

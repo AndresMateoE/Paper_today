@@ -21,7 +21,7 @@ Este archivo resume el diseño, las decisiones técnicas, el estado actual y la 
 ## 3. Entorno y comandos
 * Python fijado a **3.11** (`.python-version`) gestionado con **`uv`**.
 * Instalar/sincronizar dependencias: `uv sync --extra dev`
-* Tests offline (siempre correr antes de dar por terminado un cambio): `uv run pytest -v` (actualmente **15 tests**, 100% offline).
+* Tests offline (siempre correr antes de dar por terminado un cambio): `uv run pytest -v` (100% offline).
 * Levantar la app web local: `uv run python scripts/run_app.py` (o `iniciar.bat` en Windows).
 * Sync por consola: `uv run python scripts/sync_hito1.py` (`--days N`, `--rescore-only`).
 * Laboratorio de fuentes: `uv run python scripts/lab_hito0.py`.
@@ -31,15 +31,15 @@ Este archivo resume el diseño, las decisiones técnicas, el estado actual y la 
 | Módulo | Responsabilidad |
 |---|---|
 | `config.py` | `AppConfig` (carga `.env`: `OPENALEX_API_KEY`, `OPENALEX_EMAIL`, `PAPER_TODAY_DB_PATH`) y datos semilla (`DEFAULT_TEST_JOURNALS`, `DEFAULT_SEED_AUTHORS`, `DEFAULT_SEED_KEYWORD_RULES`). |
-| `models/domain.py` | Dataclasses OOP: `Paper`, `AuthorRef`, `AuthorProfile`, `JournalProfile`, `FollowedAuthor`, `FollowedJournal`, `KeywordRule`, `EvaluationResult`, `StoredPaper`, `SyncReport`. |
+| `models/domain.py` | Dataclasses OOP: `Paper`, `AuthorRef`, `AuthorProfile`, `JournalProfile`, `FollowedAuthor`, `FollowedJournal`, `KeywordRule`, `EvaluationResult`, `SavedTag`, `StoredPaper`, `SyncReport`. |
 | `sources/base.py` | Clase abstracta `SourceAdapter` y excepción `SourceError`. |
 | `sources/openalex.py` | `OpenAlexSource`: `search_authors`, `search_journals`, `fetch_by_author_id`, `fetch_by_author_ids` (batcheado), `fetch_by_journals`, `fetch_by_keywords` (usa `title_and_abstract.search` por defecto) y `reconstruct_abstract`. |
 | `sources/arxiv.py` | `ArxivSource` y función pura `parse_atom_feed` (Atom XML). |
 | `engine/dedup.py` | Normalizadores (`normalize_doi`, `normalize_arxiv_id`, `normalize_title`), `is_probable_duplicate` y `merge_papers` (preserva el abstract más largo, actualiza preprint → versión publicada, une topics y toma la lista de autores más rica). |
 | `engine/filtering.py` | `RelevanceEngine`: autores seguidos (`+100`, respeta `any`/`last`/`first`), revistas RMN puras (`+25`), revistas generales (`+10` solo si hay señal extra de autor/keyword), reglas bilingües con `require_any`, `exclude` y límites de palabra. |
-| `storage/repository.py` | `PaperRepository` (SQLite con `WAL`, `check_same_thread=False`, `PRAGMA foreign_keys = ON`): tablas `papers`, `paper_authors`, `paper_topics`, `paper_sources`, `followed_authors`, `followed_journals`, `keyword_rules`, `sync_runs`. Preserva `status`, `user_tags` y `user_notes` ante re-ingestas/fusiones. |
+| `storage/repository.py` | `PaperRepository` (SQLite con `WAL`, `check_same_thread=False`, `PRAGMA foreign_keys = ON`, hidratación en lote sin N+1): tablas `papers`, `paper_authors`, `paper_topics`, `paper_sources`, `followed_authors`, `followed_journals`, `keyword_rules`, `saved_tags`, `sync_runs`. Preserva `status`, `user_tags` y `user_notes` ante re-ingestas/fusiones. |
 | `services/sync.py` | `SyncService`: orquesta sync batcheado OpenAlex + arXiv, tolera fallos parciales (`SourceError`) por fuente, evalúa el puntaje **post-merge** y provee `recalculate_all_scores()`. |
-| `web/app.py` | Factory `create_app(config, openalex_factory, arxiv_factory)` con rutas HTML (`/`, `/saved`, `/dismissed`, `/config`), API JSON/HTML (`/api/papers/{id}/status`, `/api/sync`, `/api/rescore`, `/api/search/authors`, `/api/search/journals`) y CRUD `/config/*` con recálculo automático. |
+| `web/app.py` | Factory `create_app(config, openalex_factory, arxiv_factory)` con rutas HTML (`/`, `/saved`, `/dismissed`, `/config`), carpetas/tags con color en `/saved` (`/saved/tags`, `/saved/tags/{id}/delete`), API JSON/HTML (`/api/papers/{id}/status`, `/api/sync`, `/api/rescore`, `/api/search/authors`, `/api/search/journals`) y CRUD `/config/*` con recálculo automático. |
 | `web/templates/` y `web/static/` | Plantillas Jinja2 (`base.html`, `feed.html`, `config.html`, `partials/paper_card.html`, `partials/search_results.html`), `styles.css` y `app.js` locales. |
 | `scripts/` | `lab_hito0.py`, `sync_hito1.py`, `run_app.py`. |
 | `tests/` | `test_sources_unit.py`, `test_dedup_and_storage.py`, `test_filtering.py`, `test_sync_service.py`, `test_web_app.py`. |
@@ -47,7 +47,7 @@ Este archivo resume el diseño, las decisiones técnicas, el estado actual y la 
 ## 5. Estado actual de hitos
 * **Hito 0 — Completo:** validación real de OpenAlex y arXiv.
 * **Hito 1 — Completo:** SQLite local, deduplicación/fusión multi-fuente, `RelevanceEngine` explicable, `SyncService` y CLI.
-* **Hito 2 — Completo:** Muro Web Local MVP probado por el usuario con datos reales (`data/papers.db`).
+* **Hito 2 — Completo:** Muro Web Local MVP probado por el usuario y colegas (`data/papers.db`). Incluye detección/instalación guiada de `uv` en `iniciar.bat`, hidratación SQLite en lote (sin N+1) y carpetas/tags personalizables con color (múltiples por paper) en *Guardados*.
 
 ## 6. Hoja de ruta pendiente (próximos hitos)
 El usuario está probando el MVP y compartiéndolo con colegas; las próximas iteraciones incorporarán su feedback real y estos hitos planificados:

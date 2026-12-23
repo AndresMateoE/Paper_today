@@ -13,7 +13,98 @@
   </div>
 </section>
 
+{% if view_status == 'saved' %}
+  {% if msg %}
+    <div class="alert alert-ok">{{ msg }}</div>
+  {% endif %}
+  {% if err %}
+    <div class="alert alert-err">{{ err }}</div>
+  {% endif %}
+
+  <section class="folders-bar" aria-label="Carpetas y etiquetas">
+    <div class="folders-pills">
+      <a href="/saved" class="folder-pill {% if not active_tag %}active{% endif %}">
+        <span>Todas</span>
+        <span class="tab-count" id="count-saved-all">{{ stats.saved }}</span>
+      </a>
+
+      {% for tag in saved_tags %}
+        <a
+          href="/saved?tag={{ tag.name|urlencode }}"
+          class="folder-pill {% if active_tag == tag.name %}active{% endif %}"
+          style="--tag-color: {{ tag.color }};"
+        >
+          <span class="folder-dot" aria-hidden="true"></span>
+          <span>{{ tag.name }}</span>
+          <span class="tab-count" data-tag-count="{{ tag.name }}">{{ tag_counts.get(tag.name, 0) }}</span>
+        </a>
+      {% endfor %}
+
+      <a
+        href="/saved?tag=__untagged__"
+        class="folder-pill {% if active_tag == '__untagged__' %}active{% endif %}"
+      >
+        <span>Sin etiqueta</span>
+        <span class="tab-count" data-tag-count="__untagged__">{{ tag_counts.get('__untagged__', 0) }}</span>
+      </a>
+    </div>
+
+    <div class="folders-actions">
+      <button type="button" id="btn-toggle-new-folder" class="btn btn-secondary btn-sm">+ Nueva carpeta</button>
+      <button type="button" id="btn-toggle-manage-folders" class="btn btn-ghost btn-sm">Administrar</button>
+    </div>
+
+    <div id="drawer-new-folder" class="folder-drawer hidden">
+      <form method="post" action="/saved/tags" class="folder-create-form">
+        <input
+          type="text"
+          name="name"
+          required
+          maxlength="40"
+          class="input"
+          placeholder="Nombre (ej: Tesis cap. 2, Para leer el finde)…"
+        >
+        <div class="color-swatches" role="group" aria-label="Elegir color">
+          {% for swatch in color_palette %}
+            <button
+              type="button"
+              class="color-swatch {% if loop.first %}selected{% endif %}"
+              data-color="{{ swatch }}"
+              style="background: {{ swatch }};"
+              title="Color {{ swatch }}"
+            ></button>
+          {% endfor %}
+          <input type="color" name="color" id="new-folder-color" value="{{ color_palette[0] }}" class="color-picker" aria-label="Color personalizado">
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">Crear</button>
+      </form>
+    </div>
+
+    <div id="drawer-manage-folders" class="folder-drawer hidden">
+      {% if saved_tags %}
+        <div class="manage-tags-list">
+          {% for tag in saved_tags %}
+            <div class="manage-tag-item">
+              <span class="folder-dot" style="background: {{ tag.color }};"></span>
+              <span>{{ tag.name }}</span>
+              <span class="small muted">({{ tag_counts.get(tag.name, 0) }})</span>
+              <form method="post" action="/saved/tags/{{ tag.id }}/delete" class="inline-form">
+                <button type="submit" class="btn btn-danger-ghost btn-sm">Quitar</button>
+              </form>
+            </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <p class="small muted" style="margin: 0;">Todavía no creaste carpetas/etiquetas.</p>
+      {% endif %}
+    </div>
+  </section>
+{% endif %}
+
 <form class="filter-bar" method="get" action="{{ '/' if view_status == 'inbox' else '/' + view_status }}">
+  {% if view_status == 'saved' and active_tag %}
+    <input type="hidden" name="tag" value="{{ active_tag }}">
+  {% endif %}
   <input
     type="search"
     name="q"
@@ -49,7 +140,7 @@
 
   <button type="submit" class="btn btn-secondary">Filtrar</button>
   {% if filters.q or filters.days != 'all' or filters.authors_only or filters.preprints_only or filters.relevant_only %}
-    <a href="{{ '/' if view_status == 'inbox' else '/' + view_status }}" class="btn btn-ghost">Limpiar</a>
+    <a href="{{ '/saved?tag=' + (active_tag|urlencode) if (view_status == 'saved' and active_tag) else ('/' if view_status == 'inbox' else '/' + view_status) }}" class="btn btn-ghost">Limpiar</a>
   {% endif %}
 </form>
 
@@ -64,8 +155,13 @@
         <h2>No hay papers para mostrar</h2>
         <p>Probá limpiar los filtros o presioná <strong>Actualizar</strong> para traer novedades desde OpenAlex y arXiv.</p>
       {% elif view_status == 'saved' %}
-        <h2>Todavía no guardaste papers</h2>
-        <p>Desde el <strong>Muro</strong>, hacé clic en <strong>★ Guardar</strong> para armar tu lista curada con etiquetas y notas.</p>
+        {% if active_tag %}
+          <h2>No hay papers en esta carpeta</h2>
+          <p>Asignale esta etiqueta a tus papers guardados desde <a href="/saved">Todas</a>.</p>
+        {% else %}
+          <h2>Todavía no guardaste papers</h2>
+          <p>Desde el <strong>Muro</strong>, hacé clic en <strong>★ Guardar</strong> para armar tu lista curada con carpetas y notas.</p>
+        {% endif %}
       {% else %}
         <h2>Sin papers descartados</h2>
         <p>Los artículos que descartes desde el muro aparecerán acá por si querés restaurarlos.</p>

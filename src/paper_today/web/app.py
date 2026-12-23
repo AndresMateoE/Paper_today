@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote_plus
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from paper_today.config import AppConfig
+from paper_today.config import TAG_COLOR_PALETTE, AppConfig
 from paper_today.models import FollowedAuthor, FollowedJournal, KeywordRule
 from paper_today.services import SyncService
 from paper_today.sources import ArxivSource, OpenAlexSource, SourceError
@@ -20,8 +21,6 @@ from paper_today.storage import PaperRepository
 WEB_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = WEB_DIR / "templates"
 STATIC_DIR = WEB_DIR / "static"
-
-SUGGESTED_TAGS = ["Competencia", "Idea", "Método", "Citar"]
 
 
 def _split_csv(raw: str | None) -> list[str]:
@@ -41,12 +40,15 @@ def _parse_days(raw: str | None) -> int | None:
 
 
 def _base_context(request: Request, repo: PaperRepository, active_tab: str) -> dict[str, Any]:
+    saved_tags = repo.list_tags()
     return {
         "request": request,
         "active_tab": active_tab,
         "stats": repo.get_stats(),
         "last_sync": repo.get_last_sync_run(),
-        "suggested_tags": SUGGESTED_TAGS,
+        "saved_tags": saved_tags,
+        "tag_colors": {t.name: t.color for t in saved_tags},
+        "color_palette": TAG_COLOR_PALETTE,
     }
 
 
@@ -127,16 +129,29 @@ def create_app(
     def view_saved(
         request: Request,
         q: str = Query(default=""),
+        tag: str = Query(default=""),
+        msg: str | None = Query(default=None),
+        err: str | None = Query(default=None),
         repo: PaperRepository = Depends(get_repo),
     ) -> HTMLResponse:
-        papers = repo.list_papers(status="saved", min_score=0.0, limit=300, query=q or None)
+        papers = repo.list_papers(
+            status="saved",
+            min_score=0.0,
+            limit=300,
+            query=q or None,
+            tag=tag or None,
+        )
         ctx = _base_context(request, repo, active_tab="saved")
         ctx.update(
             {
                 "page_title": "Guardados",
-                "page_subtitle": "Tu selección curada con etiquetas y notas personales.",
+                "page_subtitle": "Tu selección curada organizada por carpetas / etiquetas de color.",
                 "view_status": "saved",
                 "papers": papers,
+                "active_tag": tag,
+                "tag_counts": repo.get_saved_tag_counts(),
+                "msg": msg,
+                "err": err,
                 "filters": {
                     "q": q,
                     "days": "all",
@@ -147,6 +162,30 @@ def create_app(
             }
         )
         return templates.TemplateResponse(request, "feed.html", ctx)
+
+    @app.post("/saved/tags")
+    def saved_add_tag(
+        name: str = Form(...),
+        color: str = Form(default="#1d4ed8"),
+        repo: PaperRepository = Depends(get_repo),
+    ) -> RedirectResponse:
+        try:
+            repo.add_tag(name=name, color=color)
+        except ValueError as exc:
+            return RedirectResponse(f"/saved?err={quote_plus(str(exc))}", status_code=303)
+        return RedirectResponse(
+            f"/saved?msg={quote_plus('Carpeta/etiqueta guardada')}", status_code=303
+        )
+
+    @app.post("/saved/tags/{tag_id}/delete")
+    def saved_delete_tag(
+        tag_id: int,
+        repo: PaperRepository = Depends(get_repo),
+    ) -> RedirectResponse:
+        repo.delete_tag(tag_id)
+        return RedirectResponse(
+            f"/saved?msg={quote_plus('Carpeta/etiqueta eliminada')}", status_code=303
+        )
 
     @app.get("/dismissed", response_class=HTMLResponse)
     def view_dismissed(
@@ -238,6 +277,7 @@ def create_app(
                 "tags": tags if tags is not None else stored.user_tags,
                 "notes": notes if notes is not None else stored.user_notes,
                 "stats": repo.get_stats(),
+                "tag_counts": repo.get_saved_tag_counts(),
             }
         )
 
